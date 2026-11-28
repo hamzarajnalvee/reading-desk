@@ -85,6 +85,60 @@ app.get("/api/define", async (req, res) => {
 });
 
 /**
+ * Search Wikipedia (and Wiktionary for a single word) so the reader can pick the right article.
+ * Returns candidates with title + snippet; the browser opens a chooser popup.
+ */
+app.get("/api/search", async (req, res) => {
+  const q = String(req.query.q || "").trim().slice(0, 120);
+  if (!q) { res.status(400).json({ error: "No query" }); return; }
+  if (OFFLINE) { res.json({ query: q, results: [] }); return; }
+  const headers = { "User-Agent": UA, Accept: "application/json" };
+  type Hit = { title: string; snippet: string; url: string; site: "Wikipedia" | "Wiktionary"; kind: "article" | "definition" };
+  const results: Hit[] = [];
+  try {
+    if (!/\s/.test(q)) {
+      const r = await fetch(`https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(q.toLowerCase())}`, { headers, signal: AbortSignal.timeout(6000) });
+      if (r.ok) {
+        const j = (await r.json()) as Record<string, { partOfSpeech: string; definitions: { definition: string }[] }[]>;
+        const en = j.en?.[0];
+        const def = en?.definitions?.find((d) => d.definition)?.definition?.replace(/<[^>]+>/g, "").trim();
+        if (def) {
+          results.push({
+            title: q,
+            snippet: `${en!.partOfSpeech.toLowerCase()}: ${def.slice(0, 220)}`,
+            url: `https://en.wiktionary.org/wiki/${encodeURIComponent(q.toLowerCase())}`,
+            site: "Wiktionary",
+            kind: "definition",
+          });
+        }
+      }
+    }
+    const search = new URL("https://en.wikipedia.org/w/api.php");
+    search.searchParams.set("action", "query");
+    search.searchParams.set("list", "search");
+    search.searchParams.set("srsearch", q);
+    search.searchParams.set("srlimit", "8");
+    search.searchParams.set("format", "json");
+    search.searchParams.set("origin", "*");
+    const w = await fetch(search, { headers, signal: AbortSignal.timeout(8000) });
+    if (w.ok) {
+      const j = (await w.json()) as { query?: { search?: { title: string; snippet: string }[] } };
+      for (const hit of j.query?.search || []) {
+        const snippet = hit.snippet.replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&").trim();
+        results.push({
+          title: hit.title,
+          snippet: snippet || hit.title,
+          url: `https://en.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, "_"))}`,
+          site: "Wikipedia",
+          kind: "article",
+        });
+      }
+    }
+    res.json({ query: q, results });
+  } catch (e) { res.status(502).json({ error: (e as Error).message }); }
+});
+
+/**
  * Fetch a web page or file so it can open as a card.
  * Web pages come back as readable HTML (Readability); PDFs, EPUBs and other files come back as bytes for the browser to read.
  */

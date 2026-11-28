@@ -36,9 +36,20 @@ export async function loadUrl(nodeId: string) {
   }
 }
 
-/** A definition branch from Wiktionary or Wikipedia. If none is found, the card asks you to write one. */
-export function branchDefinition(treeId: string, parentId: string, anchor: Anchor): string {
-  const term = anchor.quote.replace(/^[^\w]+|[^\w]+$/g, "").slice(0, 80) || anchor.quote;
+/** A definition branch from a chosen article (or empty, so the reader can write their own). */
+export function branchDefinition(
+  treeId: string,
+  parentId: string,
+  anchor: Anchor,
+  pick?: { term: string; text: string; source: { site?: string; title?: string; url?: string } } | null,
+): string {
+  const term = (pick?.term || anchor.quote.replace(/^[^\w]+|[^\w]+$/g, "") || anchor.quote).slice(0, 80);
+  if (pick) {
+    return S().addBranch(treeId, {
+      kind: "definition", title: pick.term, parentId, anchors: [anchor], body: pick.text, defSource: pick.source,
+    });
+  }
+  // No pick yet: look up the term directly (used when a chooser isn't open).
   const id = S().addBranch(treeId, { kind: "definition", title: term, parentId, anchors: [anchor], body: "", pending: true });
   defineTerm(term).then((r) => {
     if (!S().nodes[id]) return;
@@ -46,6 +57,12 @@ export function branchDefinition(treeId: string, parentId: string, anchor: Ancho
     else S().updateNode(id, { pending: false });
   });
   return id;
+}
+
+/** Empty definition card so the reader can write their own. */
+export function branchOwnDefinition(treeId: string, parentId: string, anchor: Anchor, term?: string): string {
+  const title = (term || anchor.quote.replace(/^[^\w]+|[^\w]+$/g, "") || anchor.quote).slice(0, 80);
+  return S().addBranch(treeId, { kind: "definition", title, parentId, anchors: [anchor], body: "" });
 }
 
 /** Ask Claude to explain a passage. Only ever called from an explicit button. */

@@ -17,20 +17,24 @@
 - Tests: 59 unit tests, 21 browser tests, CI on every push
 
 ## Known limits
-- **Sync**: saving is per browser. Moving between laptop and phone needs export/import until accounts land.
 - **PDF links**: links inside PDFs aren't followable yet (pages and EPUBs are).
-- **Original PDF pages**: cards show the extracted text, not the page image with figures.
+- **Original PDF pages**: cards show the extracted text, not the page image with figures (garbled extracts are flagged).
 - **Pages behind a login or built only with JavaScript** can't be fetched; paste the text or upload a saved PDF instead.
 - **Selections across paragraphs** are clamped to the first paragraph.
 - **Notes are plain text** (light Markdown: bold, italics, links).
 
 ## Next steps
 Ready-to-paste prompts for each are in `docs/AI_BUILD_GUIDE.md`; library choices are in `docs/LIBRARIES.md`.
-1. **Accounts and sync** (Supabase) so laptop and phone share trees
-2. **Install on your phone** (PWA) and offline
-3. **PDF links and original pages** (react-pdf), so PDF citations become branches too
-4. **Rich notes and understanding** (TipTap) with `[[` links between branches
-5. **Clip from anywhere**: a browser extension that sends a selection and its source into the open tree
-6. **Search everything** (MiniSearch) from the command palette
-7. **Galaxy view** across all trees (optional 3D with react-force-graph)
-8. **Export** a tree as Markdown (Obsidian-friendly) or a PDF reading report
+1. **Install on your phone** (PWA) and offline
+2. **PDF links and original pages** (react-pdf), so PDF citations become branches too
+3. **Rich notes and understanding** (TipTap) with `[[` links between branches
+4. **Clip from anywhere**: a browser extension that sends a selection and its source into the open tree
+5. **Search everything** (MiniSearch) from the command palette
+6. **Galaxy view** across all trees (optional 3D with react-force-graph)
+7. **Export** a tree as Markdown (Obsidian-friendly) or a PDF reading report
+
+### Recently shipped
+- Accounts and sync (Supabase)
+- Garbled-extract warnings for PDF/web letter salad
+- Define opens an article chooser popup (pick Wikipedia/Wiktionary)
+- Drag a selection onto the open plane beside the page to start a note (not a Margins mode)
