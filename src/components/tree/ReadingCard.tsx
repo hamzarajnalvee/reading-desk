@@ -204,6 +204,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
 
   /* ---------- threads ---------- */
   const finishThread = (from: Drag["from"], cx: number, cy: number) => {
+    setDropOn(false);
     const el = document.elementFromPoint(cx, cy) as HTMLElement | null;
     if (!el || !canvasRef.current?.contains(el)) return;
     const card = el.closest("[data-branch]") as HTMLElement | null;
@@ -225,12 +226,17 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     e.preventDefault(); e.stopPropagation();
     setDrag({ from, x1, y1, x2: x1, y2: y1 });
     const move = (ev: PointerEvent) => { const p = toCanvas(ev.clientX, ev.clientY); setDrag((d) => (d ? { ...d, x2: p.x, y2: p.y } : d)); };
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      setDrag(null); finishThread(from, ev.clientX, ev.clientY);
+    const end = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      setDrag(null);
+      setDropOn(false);
+      finishThread(from, ev.clientX, ev.clientY);
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   };
 
   /** After selecting, drag the selection onto the open plane beside the page to start a linked note. */
@@ -238,6 +244,8 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     if (locked || writing || e.button !== 0 || !sel) return;
     if ((e.target as HTMLElement).closest("button, a, input, textarea, .sel-toolbar, .thread-handle")) return;
     if (!pointerInSelection(e.clientX, e.clientY)) return;
+    // Own the gesture: stop the browser starting an HTML5 text-drag that would skip pointerup.
+    e.preventDefault();
     const an = sel.anchor;
     const startX = e.clientX, startY = e.clientY;
     let started = false;
@@ -252,15 +260,18 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
       const p = toCanvas(ev.clientX, ev.clientY);
       setDrag((d) => (d ? { ...d, x2: p.x, y2: p.y } : d));
     };
-    const up = (ev: PointerEvent) => {
+    const end = (ev: PointerEvent) => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      if (!started) { setDrag(null); return; }
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
       setDrag(null);
+      setDropOn(false);
+      if (!started) return;
       finishThread({ anchor: an }, ev.clientX, ev.clientY);
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   };
 
   /* ---------- jumping and focusing ---------- */
