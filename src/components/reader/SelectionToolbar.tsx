@@ -17,7 +17,7 @@ export const SELECTION_KEYS: Record<string, SelectionAction> = Object.fromEntrie
 
 export function SelectionToolbar({ x, y, onAction }: { x: number; y: number; onAction: (a: SelectionAction) => void }) {
   return (
-    <div className="sel-toolbar" data-testid="selection-toolbar" style={{ left: x, top: y }} role="toolbar" aria-label="Selection actions" onMouseDown={(e) => e.preventDefault()}>
+    <div className="sel-toolbar" data-testid="selection-toolbar" data-coach="selection" style={{ left: x, top: y }} role="toolbar" aria-label="Selection actions" onMouseDown={(e) => e.preventDefault()}>
       {ITEMS.map((i) => (
         <button key={i.id} className={i.claude ? "claude" : ""} onClick={() => onAction(i.id)} title={`${i.label}${i.claude ? " with Claude" : ""} (${i.key})`}>
           {i.icon}<span>{i.label}</span>

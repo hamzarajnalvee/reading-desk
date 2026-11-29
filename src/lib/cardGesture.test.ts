@@ -18,6 +18,10 @@ describe("resizeCard", () => {
     expect(next.away).toBe(-50);
   });
 
+  it("can grow far past a window width", () => {
+    expect(resizeCard("right", "se", 2000, 0, start).w).toBe(2240);
+  });
+
   it("grows upward from a top corner and lifts the card so the bottom stays", () => {
     const next = resizeCard("right", "ne", 0, -60, { ...start, dy: 20 });
     expect(next.h).toBe(240);

@@ -1,5 +1,5 @@
 // Branching actions shared by cards, dialogs and the command palette. They work on the store directly.
-import type { Anchor, Depth, TreeNode } from "../data/types";
+import type { Anchor, Depth, Doc, TreeNode } from "../data/types";
 import { useStore } from "../store/useStore";
 import { contentOf } from "./content";
 import { ask, defineTerm, explain, fetchAsDoc } from "./api";
@@ -29,17 +29,32 @@ export async function loadUrl(nodeId: string) {
   if (!n?.url) return;
   S().updateNode(nodeId, { pending: true, error: undefined });
   try {
-    const doc = await fetchAsDoc(n.url);
-    useStore.setState((s) => ({ docs: { ...s.docs, [doc.id]: doc } }));
-    S().updateNode(nodeId, { docId: doc.id, title: doc.title, pending: false });
+    let latest: Doc | null = null;
+    const doc = await fetchAsDoc(n.url, undefined, (next) => {
+      latest = next;
+      useStore.setState((s) => ({ docs: { ...s.docs, [next.id]: next } }));
+    });
+    const ready = latest ?? doc;
+    useStore.setState((s) => ({ docs: { ...s.docs, [ready.id]: ready } }));
+    S().updateNode(nodeId, { docId: ready.id, title: ready.title, pending: false });
   } catch (e) {
     S().updateNode(nodeId, { pending: false, error: (e as Error).message || "Couldn't open that page." });
   }
 }
 
-/** A definition branch from Wiktionary or Wikipedia. If none is found, the card asks you to write one. */
-export function branchDefinition(treeId: string, parentId: string, anchor: Anchor): string {
-  const term = anchor.quote.replace(/^[^\w]+|[^\w]+$/g, "").slice(0, 80) || anchor.quote;
+/** A definition branch from a chosen article, or looked up when no chooser is open. */
+export function branchDefinition(
+  treeId: string,
+  parentId: string,
+  anchor: Anchor,
+  pick?: { term: string; text: string; source: { site?: string; title?: string; url?: string } } | null,
+): string {
+  const term = (pick?.term || anchor.quote.replace(/^[^\w]+|[^\w]+$/g, "") || anchor.quote).slice(0, 80);
+  if (pick) {
+    return S().addBranch(treeId, {
+      kind: "definition", title: term, parentId, anchors: [anchor], body: pick.text, defSource: pick.source,
+    });
+  }
   const id = S().addBranch(treeId, { kind: "definition", title: term, parentId, anchors: [anchor], body: "", pending: true });
   defineTerm(term).then((r) => {
     if (!S().nodes[id]) return;
@@ -47,6 +62,12 @@ export function branchDefinition(treeId: string, parentId: string, anchor: Ancho
     else S().updateNode(id, { pending: false });
   });
   return id;
+}
+
+/** Empty definition card so the reader can write their own. */
+export function branchOwnDefinition(treeId: string, parentId: string, anchor: Anchor, term?: string): string {
+  const title = (term || anchor.quote.replace(/^[^\w]+|[^\w]+$/g, "") || anchor.quote).slice(0, 80);
+  return S().addBranch(treeId, { kind: "definition", title, parentId, anchors: [anchor], body: "" });
 }
 
 /** The Wikipedia summary of a passage, as a card in the margin. The full article opens in the reader. */

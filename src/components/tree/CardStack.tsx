@@ -58,7 +58,7 @@ export function CardStack({ tree, path, onPath, zoom = 1, onZoom }: CardStackPro
     return () => window.removeEventListener("keydown", onKey);
   }, [active, path.length, scrollToCard]);
 
-  // Pinch on a trackpad (or ctrl + scroll) zooms the page instead of the whole browser window.
+  // Pinch on a trackpad (or ctrl + scroll) zooms the canvas — the page and its extensions — instead of the browser window.
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   useEffect(() => {
@@ -106,9 +106,9 @@ export function CardStack({ tree, path, onPath, zoom = 1, onZoom }: CardStackPro
     </div>
     {onZoom && !compact && (
       <div className="zoom-ctl" role="group" aria-label="Zoom" data-testid="zoom">
-        <button className="icon-btn" aria-label="Zoom out" disabled={zoom <= ZOOM_MIN} onClick={() => onZoom(clampZoom(zoom - 0.1))}><Minus size={14} /></button>
+        <button className="icon-btn" aria-label="Zoom out" title="Zoom out. The page and its extensions shrink together." disabled={zoom <= ZOOM_MIN} onClick={() => onZoom(clampZoom(zoom - 0.1))}><Minus size={14} /></button>
         <button className="zoom-pct tabular" title="Back to normal size" aria-label={`Zoom ${Math.round(zoom * 100)}%. Reset`} onClick={() => onZoom(1)}>{Math.round(zoom * 100)}%</button>
-        <button className="icon-btn" aria-label="Zoom in" disabled={zoom >= ZOOM_MAX} onClick={() => onZoom(clampZoom(zoom + 0.1))}><Plus size={14} /></button>
+        <button className="icon-btn" aria-label="Zoom in" title="Zoom in. The page and its extensions grow together." disabled={zoom >= ZOOM_MAX} onClick={() => onZoom(clampZoom(zoom + 0.1))}><Plus size={14} /></button>
       </div>
     )}
     </>

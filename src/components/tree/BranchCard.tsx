@@ -1,6 +1,6 @@
 // A branch in a card's margin. A source is read in the card; Open is what puts it in the trail. Anything else opens over the workspace.
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent as RPointerEvent } from "react";
-import { ArrowLeftRight, ArrowRight, ExternalLink, PenLine, MessageCircle, Pencil, RotateCw, Sparkles, Trash2, Unlink } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, ExternalLink, MessageCircle, Pencil, RotateCw, Sparkles, Trash2, Unlink } from "lucide-react";
 import type { Anchor, Depth, Track, TreeNode } from "../../data/types";
 import { TRACK_LABEL, otherTrack, trackOf } from "../../lib/tracks";
 import { selectionAnchor } from "../../lib/anchors";
@@ -8,11 +8,16 @@ import { toast } from "../../lib/toast";
 import { useStore } from "../../store/useStore";
 import { Markdown, Segmented, SourceChip } from "../ui";
 import { siteName } from "../../lib/clipboard";
-import { quoteToEssay, explainNode, loadUrl, noteTitle, runAsk, runExplain } from "../../lib/actions";
+import { quoteToEssay, explainNode, loadUrl, noteTitle, runAsk, runExplain, branchAsk, branchDefinition, branchExplanation, branchWikipedia } from "../../lib/actions";
+import { isTyping } from "../../lib/hooks";
 import { resizeCard, type Corner } from "../../lib/cardGesture";
 import type { PaperLayout } from "../../lib/paperBranches";
 import { clamp, plural } from "../../lib/util";
 import { segments, type MarkSpec } from "../reader/DocumentSheet";
+import { WikiArticle } from "../reader/WikiArticle";
+import { SELECTION_KEYS, SelectionToolbar, type SelectionAction } from "../reader/SelectionToolbar";
+import { AddDialog } from "./AddDialog";
+import { BranchCollection } from "./BranchCollection";
 import { PaperRail } from "./PaperRail";
 
 export const KIND_LABEL: Record<TreeNode["kind"], string> = { source: "Source", note: "Note", definition: "Definition", explanation: "Claude", clipping: "Clipping" };
@@ -56,16 +61,29 @@ interface Props {
   onResize: () => void;
   /** Branches that grew from this paper. They stay beside it while the paper scrolls. */
   paperKids?: TreeNode[];
+  /** Shrunk to its title. The passage you're reading, and what grew from it, stay full. */
+  quiet?: boolean;
+  /** Grew from a branch on this page, so it sits out beside that branch instead of on a new page. */
+  nest?: boolean;
+  /** How far out from the page this card steps, in page units. */
+  outset?: number;
+  /** Bring this branch's cluster forward. Does not open a new page. */
+  onPick?: () => void;
 }
 
-export function BranchCard({ node: n, track, top, side = "right", inline, editing, locked, focused, hot, childCount, setRef, onOpen, onRead, column, pane, scrollWithin, onHover, onEdit, onDone, onAsk, onThreadStart, onJump, onResize, paperKids = [] }: Props) {
+export function BranchCard({ node: n, track, top, side = "right", inline, editing, locked, focused, hot, childCount, setRef, onOpen, onRead, column, pane, scrollWithin, onHover, onEdit, onDone, onAsk, onThreadStart, onJump, onResize, paperKids = [], quiet, nest, outset = 0, onPick }: Props) {
   const { updateNode, removeNode, removeAnchor } = useStore.getState();
   const doc = useStore((s) => (n.docId ? s.docs[n.docId] : undefined));
   // A source shows its article when you open it here, or when you've stretched its card to read in.
-  const showArticle = n.kind === "source" && !!doc && !inline;
+  const showArticle = n.kind === "source" && !!doc && !inline && !nest && !quiet;
   const [paperLayout, setPaperLayout] = useState<PaperLayout>("follow");
   const [paperHot, setPaperHot] = useState<string | null>(null);
-  const paperMarks: MarkSpec[] = paperKids.map((k) => ({ id: k.id, kind: kindClass(k), anchors: k.anchors }));
+  const [branchAt, setBranchAt] = useState<Anchor | null>(null);
+  const highlights = useStore((s) => s.highlights);
+  const paperMarks: MarkSpec[] = [
+    ...paperKids.map((k) => ({ id: k.id, kind: kindClass(k), anchors: k.anchors })),
+    ...highlights.filter((h) => h.nodeId === n.id).map((h) => ({ id: h.id, kind: "highlight", anchors: [h.anchor] })),
+  ];
   const articleRef = useRef<HTMLDivElement>(null);
   const [excerpt, setExcerpt] = useState<{ anchor: Anchor; x: number; y: number } | null>(null);
   const readExcerpt = () => setTimeout(() => {
@@ -73,17 +91,49 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
     if (!el || !card || !doc || locked) return;
     const info = selectionAnchor({ id: n.id, blocks: doc.blocks }, el);
     if (!info) { setExcerpt(null); return; }
-    const z = useStore.getState().ui.readZoom ?? 1, cr = card.getBoundingClientRect();
+    const cr = card.getBoundingClientRect();
+    const z = cr.height > 0 ? card.offsetHeight / cr.height : 1;
     setExcerpt({ anchor: info.anchor, x: (info.rect.left + info.rect.width / 2 - cr.left) / z, y: (info.rect.top - cr.top) / z });
   }, 0);
-  /** Send the selected words to your writing as a quotation, linked to exactly where they are in this source. */
-  const citeExcerpt = () => {
+  /** The same actions as on the page: a definition, a note, Wikipedia, Claude, or a quote, grown from this paper. */
+  const actOnExcerpt = (a: SelectionAction) => {
     if (!excerpt || !doc) return;
-    const where = quoteToEssay(n.treeId, excerpt.anchor, { title: doc.title, site: doc.site });
-    if (trackOf(n, useStore.getState().nodes) !== "essay") updateNode(n.id, { track: "essay" });
-    if (where === "writing") useStore.getState().setUI({ drawer: "understanding", focus: false });
+    const an = excerpt.anchor;
+    const grow = (id: string) => updateNode(id, { side });
+    if (a === "cite") {
+      const where = quoteToEssay(n.treeId, an, { title: doc.title, site: doc.site });
+      if (trackOf(n, useStore.getState().nodes) !== "essay") updateNode(n.id, { track: "essay" });
+      if (where === "writing") useStore.getState().setUI({ drawer: "understanding", focus: false });
+      toast(where === "root" ? "Quoted at the end of your essay and filed under Essay" : "Quoted in your writing and filed under Essay");
+    } else if (a === "highlight") useStore.getState().addHighlight(n.id, an);
+    else if (a === "note") useStore.getState().addBranch(n.treeId, { kind: "note", title: "Note", parentId: n.id, anchors: [an], body: "", side });
+    else if (a === "define") grow(branchDefinition(n.treeId, n.id, an));
+    else if (a === "wikipedia") grow(branchWikipedia(n.treeId, n.id, an));
+    else if (a === "explain") grow(branchExplanation(n.treeId, n.id, an));
+    else if (a === "ask") grow(branchAsk(n.treeId, n.id, an));
+    else if (a === "branch") { setBranchAt(an); window.getSelection()?.removeAllRanges(); setExcerpt(null); return; }
     window.getSelection()?.removeAllRanges(); setExcerpt(null);
-    toast(where === "root" ? "Quoted at the end of your essay and filed under Essay" : "Quoted in your writing and filed under Essay");
+  };
+  useEffect(() => {
+    if (!excerpt || locked) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (isTyping(document.activeElement) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "Escape") { window.getSelection()?.removeAllRanges(); setExcerpt(null); return; }
+      const action = SELECTION_KEYS[e.key.toLowerCase()];
+      if (action) { e.preventDefault(); actOnExcerpt(action); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  const showPaperBranch = (id: string) => {
+    const kid = paperKids.find((k) => k.id === id);
+    const blockId = kid?.anchors[0]?.blockId;
+    const block = articleRef.current && blockId ? articleRef.current.querySelector(`[data-block="${CSS.escape(blockId)}"]`) : null;
+    if (articleRef.current && block) {
+      const y = (block as HTMLElement).offsetTop;
+      articleRef.current.scrollTop = Math.max(0, y - articleRef.current.clientHeight / 3);
+    }
+    setPaperHot(id);
   };
   const elRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
@@ -99,7 +149,8 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
     const el = elRef.current;
     if (!el) return;
     const x0 = e.clientX, y0 = e.clientY;
-    const z = useStore.getState().ui.readZoom ?? 1;
+    const rect = el.getBoundingClientRect();
+    const z = rect.height > 0 ? el.offsetHeight / rect.height : 1;
     const start = { w: el.offsetWidth, h: el.offsetHeight, away: n.nudge?.away || 0, dy: n.nudge?.dy || 0 };
     let next = start;
     const move = (ev: PointerEvent) => {
@@ -123,7 +174,8 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
   const startMove = (e: RPointerEvent) => {
     if (inline || locked || column || e.button !== 0 || (e.target as HTMLElement).closest("button, a, input")) return;
     const x0 = e.clientX, y0 = e.clientY, start = n.nudge || { away: 0, dy: 0 };
-    const z = useStore.getState().ui.readZoom ?? 1;
+    const rect = elRef.current?.getBoundingClientRect();
+    const z = rect && rect.height > 0 && elRef.current ? elRef.current.offsetHeight / rect.height : 1;
     let next = start;
     moved.current = false;
     const move = (ev: PointerEvent) => {
@@ -131,7 +183,7 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
       if (!moved.current && Math.hypot(dx, dy) < 4) return;
       moved.current = true;
       ev.preventDefault();
-      next = { away: Math.round(clamp(start.away + dx * (side === "left" ? -1 : 1), -200, 4000)), dy: Math.round(clamp(start.dy + dy, -2000, 4000)) };
+      next = { away: Math.round(clamp(start.away + dx * (side === "left" ? -1 : 1), -4000, 4000)), dy: Math.round(clamp(start.dy + dy, -4000, 4000)) };
       setLiveNudge(next);
     };
     const up = () => {
@@ -190,7 +242,9 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
     const t = e.target as HTMLElement;
     if (moved.current) { moved.current = false; return; } // that was a drag, not a click
     if (editing || t.closest("button, a, input, textarea, form, [role=radiogroup], .bcard-article")) return;
-    if (n.kind === "source" && !inline) return;
+    if (quiet) { onPick?.(); return; }
+    // A source stays on this canvas. Clicking it brings its own branches forward; Open is what starts a new page.
+    if (n.kind === "source" && !inline) { onPick?.(); return; }
     if (editable && n.body && t.closest(".bcard-note, .bcard-body") && !window.getSelection()?.toString()) { onEdit(); return; }
     onOpen();
   };
@@ -207,8 +261,9 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
       data-testid="branch-card"
       data-kind={n.kind}
       data-side={inline ? undefined : side}
-      className={`bcard bcard-${n.kind} kind-${kindClass(n)} side-${side}${size && !inline ? " sized" : ""}${focused ? " focused" : ""}${hot ? " hot" : ""}${inline ? " inline" : ""}${unattached ? " unattached" : ""}${showArticle ? " reading" : ""}${column ? " reading-col" : ""}${!inline && !column && !size ? " fit" : ""}${editable ? " editable" : ""}${liveNudge ? " moving" : ""}${liveSize ? " sizing" : ""}`}
-      style={!inline ? { ...(top != null ? { top } : {}), ...(column ? { height: column } : size ? { width: size.w, height: size.h } : pane ? { maxHeight: scrollWithin ?? pane, ...(scrollWithin ? { height: scrollWithin } : {}) } : {}),
+      data-lineage={quiet ? "quiet" : undefined}
+      className={`bcard bcard-${n.kind} kind-${kindClass(n)} side-${side}${size && !inline && !quiet ? " sized" : ""}${focused ? " focused" : ""}${hot ? " hot" : ""}${inline ? " inline" : ""}${unattached ? " unattached" : ""}${showArticle ? " reading" : ""}${column ? " reading-col" : ""}${!inline && !column && !size && !quiet ? " fit" : ""}${editable ? " editable" : ""}${liveNudge ? " moving" : ""}${liveSize ? " sizing" : ""}${quiet ? " quiet" : ""}${nest ? " nest" : ""}`}
+      style={!inline ? { ...(top != null ? { top } : {}), ...(outset ? (side === "left" ? { right: outset } : { left: outset }) : {}), ...(quiet ? {} : column ? { height: column } : size ? { width: size.w, height: size.h } : pane ? { maxHeight: scrollWithin ?? pane, ...(scrollWithin ? { height: scrollWithin } : {}) } : {}),
         // While dragging, the card follows the pointer; once dropped, the layout places it (its `dy` is part of where it sits).
         ...(!column && (nudge?.away || liveNudge) ? { transform: `translate(${(side === "left" ? -1 : 1) * (nudge?.away || 0)}px, ${liveNudge ? liveNudge.dy - (n.nudge?.dy || 0) : 0}px)` } : {}) } : undefined}
       onMouseEnter={() => onHover(true)}
@@ -221,6 +276,7 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
         <span>{n.summary ? "Summary" : n.kind === "explanation" ? (n.question !== undefined ? "Claude · Ask" : `Claude · ${n.depth || "educational"}`) : n.kind === "definition" && n.defSource?.site === "Wikipedia" ? "Wikipedia" : KIND_LABEL[n.kind]}</span>
         {first && <><span>·</span><span>p. {first.page}</span></>}
         <span className="flex1" />
+        {showArticle && <BranchCollection nodes={paperKids} onOpen={(k) => showPaperBranch(k.id)} />}
         {n.anchors.length > 1 && <span className="count">{n.anchors.length} links</span>}
         {childCount > 0 && <span className="count">{plural(childCount, "branch", "branches")}</span>}
         {unattached && <span className="count">Not linked</span>}
@@ -228,6 +284,7 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
           : <button className={`track-chip t-${track}`} data-testid="track-chip" title={`Switch to ${TRACK_LABEL[otherTrack(track)]}`} aria-label={`${TRACK_LABEL[track]}. Switch to ${TRACK_LABEL[otherTrack(track)]}`}
               onClick={() => updateNode(n.id, { track: otherTrack(track) })}>{TRACK_LABEL[track]}</button>)}
       </div>
+      {quiet && <div className="quiet-title serif">{n.title}</div>}
       <div className="bcard-scroll">
 
       {n.kind === "source" && (
@@ -238,15 +295,10 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
             : <p className="bcard-meta">{meta}{doc?.warning ? " · may be incomplete" : ""}</p>}
           {showArticle && doc && (
             <div className="bcard-article serif" ref={articleRef} data-testid="article" aria-label={`${n.title}, the article`} onMouseUp={readExcerpt} onKeyUp={readExcerpt}>
-              {doc.blocks.map((b) => {
+              {doc.articleHtml ? <WikiArticle html={doc.articleHtml} blocks={doc.blocks} marks={paperMarks} hotId={paperHot} onLink={(href, title) => useStore.getState().setUI({ reader: { url: href, title: title || n.title, treeId: n.treeId, parentId: n.id, anchor: null } })} /> : doc.blocks.map((b) => {
                 const Tag = b.kind === "h" ? "h4" : "p";
                 return <Tag key={b.id} data-block={b.id}>{segments(b, paperMarks, paperHot)}</Tag>;
               })}
-            </div>
-          )}
-          {excerpt && (
-            <div className="excerpt-bar" style={{ left: excerpt.x, top: Math.max(4, excerpt.y - 42) }} onMouseDown={(e) => e.preventDefault()}>
-              <button onClick={citeExcerpt} data-testid="excerpt-cite"><PenLine size={13} />Quote in essay</button>
             </div>
           )}
         </>
@@ -296,7 +348,7 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
           )}
           {n.kind === "explanation" && n.pending && !n.body && <p className="bcard-meta"><span className="thinking"><i /><i /><i /></span> Claude is thinking…</p>}
           {n.kind === "explanation" && n.error && <p className="bcard-error">{n.error}</p>}
-          {n.kind === "definition" && n.body && <p className="bcard-meta">{n.defSource?.site ? <>From <a href={n.defSource.url} target="_blank" rel="noopener" onClick={(e) => { if (!onRead || !n.defSource?.url || e.metaKey || e.ctrlKey) return; e.preventDefault(); e.stopPropagation(); onRead(n.defSource.url); }}>{n.defSource.site}</a></> : "Your definition"}</p>}
+          {n.kind === "definition" && n.body && <p className="bcard-meta">{n.defSource?.site ? `From ${n.defSource.site}` : "Your definition"}</p>}
           {n.kind === "clipping" && !n.body && !locked && <button className="add-note" onClick={onEdit}>Add your note…</button>}
         </>
       )}
@@ -329,18 +381,26 @@ export function BranchCard({ node: n, track, top, side = "right", inline, editin
             </button>
           )}
           {editable && <button onClick={onEdit}><Pencil size={13} />Edit</button>}
+          {n.kind === "definition" && n.defSource?.url && (
+            <a href={n.defSource.url} target="_blank" rel="noopener" title={`Read ${n.defSource.site} in full`}
+              onClick={(e) => { const url = n.defSource?.url; if (!onRead || !url || e.metaKey || e.ctrlKey) return; e.preventDefault(); e.stopPropagation(); onRead(url); }}>{n.defSource.site}</a>
+          )}
           {n.kind === "definition" && n.body && !locked && <button onClick={() => explainNode(n)} title="Claude explains this term in the margin"><Sparkles size={13} />Explain</button>}
           <button onClick={onAsk} title="Ask Claude about this"><MessageCircle size={13} />Ask</button>
           {n.kind === "source" && (n.url || doc?.url) && <a href={n.url || doc?.url} target="_blank" rel="noopener" title="Open the original page"><ExternalLink size={13} />Original</a>}
-          {!inline && !locked && <button onClick={() => updateNode(n.id, { side: side === "left" ? "right" : "left" })} title={`Move to the ${side === "left" ? "right" : "left"} margin`}><ArrowLeftRight size={13} />Move</button>}
+          {!inline && !locked && <button onClick={() => updateNode(n.id, { side: side === "left" ? "right" : "left" })} title={`Move to the ${side === "left" ? "right" : "left"}`}><ArrowLeftRight size={13} />Move</button>}
           {!locked && <button className={armed ? "armed" : ""} onClick={() => (armed ? removeNode(n.id) : setArmed(true))} title="Delete">
             <Trash2 size={13} />{armed ? (childCount ? `Delete with ${plural(childCount, "branch", "branches")}?` : "Delete?") : ""}
           </button>}
         </div>
       )}
+      {excerpt && <SelectionToolbar x={excerpt.x} y={Math.max(4, excerpt.y - 46)} onAction={actOnExcerpt} />}
       {showArticle && paperKids.length > 0 && !column && (
-        <PaperRail kids={paperKids} articleRef={articleRef} cardRef={elRef} mode={paperLayout} side={side} onHot={setPaperHot} />
+        <div hidden={paperLayout !== "spread"}>
+          <PaperRail kids={paperKids} articleRef={articleRef} cardRef={elRef} mode={paperLayout} side={side} onHot={setPaperHot} />
+        </div>
       )}
+      {branchAt && <AddDialog mode="branch" anchor={branchAt} treeId={n.treeId} parentId={n.id} onClose={() => setBranchAt(null)} onCreated={() => setBranchAt(null)} />}
       {!inline && !locked && corners.map((corner) => (
         <span key={corner} className={`bcard-resize ${corner}`} data-corner={corner} role="presentation" title="Drag to resize" onPointerDown={startResize(corner)} onClick={(e) => e.stopPropagation()} />
       ))}

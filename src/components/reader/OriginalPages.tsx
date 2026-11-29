@@ -19,9 +19,10 @@ function openOriginal(docId: string) {
       if (!blob) return null;
       const pdfjs = await loadPdfjs();
       const pdf = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
-      const aspects: number[] = [];
-      for (let i = 1; i <= pdf.numPages; i++) { const v = (await pdf.getPage(i)).getViewport({ scale: 1 }); aspects.push(v.height / v.width); }
-      return { pdf, aspects };
+      // One page's shape stands in for the rest, so a long file opens without visiting every page first.
+      // Each page corrects its own shape once it comes into view.
+      const v = (await pdf.getPage(1)).getViewport({ scale: 1 });
+      return { pdf, aspects: Array.from({ length: pdf.numPages }, () => v.height / v.width) };
     })();
     p.then((r) => { if (!r) open.delete(docId); }, () => open.delete(docId));
     open.set(docId, p);

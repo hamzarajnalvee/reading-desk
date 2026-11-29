@@ -1,19 +1,19 @@
 // PDFs as their original pages (figures, tables, layout), and PDFs whose words are only pictures.
 import { expect, test, type Page } from "@playwright/test";
 import { join } from "node:path";
-import { selectPhrase } from "./helpers";
+import { dismissTips, selectPhrase } from "./helpers";
 
 const fixture = (f: string) => join(process.cwd(), "tests", "fixtures", f);
 
 async function startFromFile(page: Page, file: string) {
   await page.goto("/");
+  await dismissTips(page);
   await page.getByRole("button", { name: "Start a new tree" }).click();
   const dialog = page.getByRole("dialog", { name: "Start a tree" });
   await dialog.getByRole("tab", { name: "File" }).click();
   await dialog.locator('input[type="file"]').setInputFiles(fixture(file));
   await expect(page).toHaveURL(/\/tree\//, { timeout: 60_000 });
-  const skip = page.getByRole("dialog", { name: "Tip" }).getByRole("button", { name: "Skip" });
-  if (await skip.waitFor({ timeout: 1500 }).then(() => true, () => false)) await skip.click();
+  await dismissTips(page);
   return page.getByTestId("card").first();
 }
 

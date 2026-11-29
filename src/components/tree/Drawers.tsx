@@ -38,7 +38,7 @@ export function UnderstandingDrawer({ tree, onClose, onOpenPassage }: { tree: Tr
   };
 
   return (
-    <aside className="drawer" aria-label="Understanding" data-testid="understanding">
+    <aside className="drawer" aria-label="Understanding" data-testid="understanding" data-coach="writing">
       <div className="drawer-head"><h2 className="serif">Writing</h2>
         <Segmented size="sm" label="Writing view" value={mode} onChange={setMode} options={[{ value: "write", label: "Write" }, { value: "read", label: "Read" }]} />
         <button className="icon-btn" aria-label="Close" onClick={onClose}><X size={16} /></button></div>

@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { card, openTree, showBranches } from "./helpers";
+import { card, dismissTips, openTree, showBranches } from "./helpers";
 
 test.describe("Writing in place", () => {
   test("clicking your own writing lets you type straight away, and it saves as you type", async ({ page }) => {
     await page.goto("/");
+    await dismissTips(page);
     await page.getByRole("button", { name: "Start a new tree" }).click();
     const dialog = page.getByRole("dialog", { name: "Start a tree" });
     await dialog.getByRole("textbox", { name: "Title" }).fill("Habits");
@@ -97,28 +98,18 @@ test.describe("Lock and delete", () => {
   });
 });
 
-test.describe("Stretching the margin", () => {
-  test("dragging the margin's edge widens the cards, and the width is remembered", async ({ page }) => {
+test.describe("Open canvas", () => {
+  test("the canvas is wider and taller than the window, so a branch is not capped by it", async ({ page }) => {
     await openTree(page);
     await showBranches(page);
-    const margin = card(page, "n-stripe").locator('[data-testid="margin"][data-side="right"]');
-    const before = (await margin.boundingBox())!.width;
-    const grip = margin.getByRole("separator", { name: "Stretch the margin" });
-    await grip.scrollIntoViewIfNeeded();
-    await margin.hover();
-    const g = (await grip.boundingBox())!;
-    // The grip runs the page's full height; grab it on screen, below the header.
-    const y = Math.max(g.y, 0) + 200;
-    await page.mouse.move(g.x + g.width / 2, y);
-    await page.mouse.down();
-    await page.mouse.move(g.x - 60, y, { steps: 5 });
-    await page.mouse.move(g.x - 120, y, { steps: 5 });
-    await page.mouse.up();
-    await expect.poll(async () => (await margin.boundingBox())!.width).toBeGreaterThan(before + 80);
-    const wide = (await margin.boundingBox())!.width;
-
-    await page.waitForTimeout(400);
-    await page.reload();
-    await expect.poll(async () => Math.round((await card(page, "n-stripe").locator('[data-testid="margin"][data-side="right"]').boundingBox())!.width)).toBe(Math.round(wide));
+    const c = card(page, "n-stripe");
+    const scroller = c.locator(".card-scroll");
+    await expect.poll(() => scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(300);
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(300);
+    // A branch has its own width. It is not stretched across a column fitted to the screen.
+    const branch = c.getByTestId("branch-card").first();
+    const width = (await branch.boundingBox())!.width;
+    expect(width).toBeGreaterThan(160);
+    expect(width).toBeLessThan(700);
   });
 });

@@ -26,7 +26,8 @@ export function PaperRail({ kids, articleRef, cardRef, mode, side, onHot }: Prop
     const measure = () => {
       const ar = article.getBoundingClientRect(), cr = card.getBoundingClientRect();
       const z = ar.height > 0 ? article.offsetHeight / ar.height : 1;
-      setBox({ top: (ar.top - cr.top) / (z || 1), height: article.clientHeight });
+      // Keep the last branch above the zoom control in the corner of the screen.
+      setBox({ top: (ar.top - cr.top) / (z || 1), height: Math.max(160, article.clientHeight - 64) });
       setItems(kids.map((k) => {
         const a = k.anchors[0];
         const block = a ? article.querySelector(`[data-block="${CSS.escape(a.blockId)}"]`) as HTMLElement | null : null;

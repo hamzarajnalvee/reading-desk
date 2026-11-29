@@ -43,6 +43,8 @@ export interface Doc {
   site?: string;
   /** Set when extraction may have dropped content (e.g. a very short web page). */
   warning?: string;
+  /** A Wikipedia article's own HTML (images, infobox, layout), sanitised. Paragraphs stay in `blocks` so a quote can still be anchored. */
+  articleHtml?: string;
   /** The original file (a PDF) is kept, so its real pages can be shown with figures, tables and layout. */
   hasOriginal?: boolean;
   /** Pages whose words were recognised from the page image (no text layer): each line, with its box as fractions of the page. */

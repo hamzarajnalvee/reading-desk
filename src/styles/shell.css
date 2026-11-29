@@ -28,7 +28,11 @@
 /* Anchored to the whole footer, so it fits inside the sidebar instead of running off its left edge. */
 .sb-menu { bottom: calc(100% + 4px); left: 0; right: 0; width: auto; min-width: 0; }
 .sb-menu button { justify-content: flex-start; gap: 8px; }
+.sb-check { width: 14px; height: 14px; border: 1px solid var(--hairline); border-radius: 3px; flex: none; }
 .sb-reveal { position: fixed; top: 14px; left: 12px; z-index: 30; background: var(--surface-raised); border: 1px solid var(--hairline); }
+.guide-fab { position: fixed; z-index: 46; left: 16px; bottom: calc(14px + env(safe-area-inset-bottom)); display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px 0 10px; border-radius: var(--r-pill); background: var(--surface-raised); color: var(--ink); border: 1px solid var(--hairline); box-shadow: var(--shadow-pop); font-size: 13px; font-weight: 500; }
+.guide-fab svg { color: var(--accent); }
+.shell.has-sidebar .guide-fab { left: calc(var(--sidebar-w) + 16px); }
 .sb-shade { display: none; }
 
 @media (max-width: 1024px) {

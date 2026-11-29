@@ -9,10 +9,12 @@ const localKey = (docId: string) => `original:${docId}`;
 const PENDING = "originals-pending";
 const remotePath = (userId: string, docId: string) => `${userId}/${docId}.pdf`;
 
-/** Keep a source's original file here, and upload it if signed in. */
+/** Keep a source's original file here, and upload it if signed in. The upload does not block opening the file. */
 export async function keepOriginal(docId: string, file: Blob): Promise<void> {
   await set(localKey(docId), file);
-  if (!(await upload(docId, file))) await set(PENDING, [...new Set([...((await get<string[]>(PENDING)) ?? []), docId])]);
+  void upload(docId, file).then(async (ok) => {
+    if (!ok) await set(PENDING, [...new Set([...((await get<string[]>(PENDING)) ?? []), docId])]);
+  });
 }
 
 /** The original file: from this device, or downloaded from your account (and kept here after). Null if neither has it. */

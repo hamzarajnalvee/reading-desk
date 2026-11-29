@@ -1,6 +1,7 @@
 // Turning uploaded files into Docs (blocks of text with page numbers).
 // PDF via pdf.js, Word via mammoth, EPUB via JSZip; HTML, Markdown and text are parsed directly.
 import type { Block, Doc, DocFormat, DocType, OcrLine, TocEntry } from "../data/types";
+import { mergeExtractWarning } from "./textQuality";
 import { norm, uid } from "./util";
 import { loadPdfjs } from "./pdf";
 import { ocrParas } from "./pageText";
@@ -10,16 +11,11 @@ export class IngestError extends Error {}
 const ext = (name: string) => (name.match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
 const baseName = (name: string) => name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim();
 
-export async function ingestFile(file: File, onProgress?: (msg: string, frac: number) => void): Promise<Doc> {
+export async function ingestFile(file: File, onProgress?: (msg: string, frac: number) => void, onGrow?: (doc: Doc) => void): Promise<Doc> {
   const e = ext(file.name);
-  if (e === "pdf" || file.type === "application/pdf") {
-    const doc = await ingestPdf(file, onProgress);
-    // Keep the file itself, so its real pages (figures, tables, layout) can be shown.
-    await import("./originals").then((m) => m.keepOriginal(doc.id, file)).catch(() => { doc.hasOriginal = false; });
-    return doc;
-  }
+  if (e === "pdf" || file.type === "application/pdf") return ingestPdf(file, onProgress, onGrow);
   if (e === "docx") return ingestDocx(file);
-  if (e === "epub") return ingestEpub(file, onProgress);
+  if (e === "epub") return ingestEpub(file, onProgress, onGrow);
   if (["html", "htm", "xhtml"].includes(e)) {
     const d = new DOMParser().parseFromString(await file.text(), "text/html");
     const title = norm(d.querySelector("title")?.textContent || "") || baseName(file.name);
@@ -40,8 +36,8 @@ export function ingestText(title: string, text: string): Doc {
 /** A contents entry found while reading a file: `at` is an index into the raw blocks. */
 type RawToc = { title: string; level: number; at: number };
 
-function makeDoc(title: string, format: DocFormat, guess: DocType, raw: Omit<Block, "id">[], rawToc: RawToc[] = []): Doc {
-  const id = uid("doc");
+function makeDoc(title: string, format: DocFormat, guess: DocType, raw: Omit<Block, "id">[], rawToc: RawToc[] = [], reuseId?: string, existingWarning?: string): Doc {
+  const id = reuseId || uid("doc");
   const blocks: Block[] = [];
   raw.forEach((b) => { if (b.text.trim()) blocks.push({ ...b, id: `${id}-b${blocks.length + 1}` }); });
   if (!blocks.length) throw new IngestError("No readable text was found in this file.");
@@ -58,6 +54,8 @@ function makeDoc(title: string, format: DocFormat, guess: DocType, raw: Omit<Blo
   const pages = Math.max(...blocks.map((b) => b.page));
   const doc: Doc = { id, title: title.slice(0, 300), type: guessType(title, blocks, pages, format, guess), format, pages, blocks, addedAt: Date.now() };
   if (toc.length > 1) doc.toc = toc;
+  const warning = mergeExtractWarning(blocks.map((b) => b.text).join("\n"), existingWarning);
+  if (warning) doc.warning = warning;
   return doc;
 }
 
@@ -79,67 +77,159 @@ function guessType(title: string, blocks: Omit<Block, "id">[], pages: number, fo
 }
 
 /* ---------- PDF ---------- */
-async function ingestPdf(file: File, onProgress?: (m: string, f: number) => void): Promise<Doc> {
-  const pdfjs = await loadPdfjs();
-  let pdf;
-  try { pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise; }
-  catch (e) { throw new IngestError((e as Error).name === "PasswordException" ? "This PDF is password-protected." : "This PDF couldn't be read."); }
-  const out: Omit<Block, "id">[] = [];
-  const pageStart: number[] = [];
-  // Pages with no text layer (a scan, or text drawn as shapes) are read from the page image instead.
-  const ocr: Record<number, OcrLine[]> = {};
-  try {
-    for (let p = 1; p <= pdf.numPages; p++) {
-      onProgress?.(`Reading page ${p} of ${pdf.numPages}`, p / pdf.numPages);
-      pageStart[p] = out.length;
-      const page = await pdf.getPage(p);
-      const tc = await page.getTextContent();
-      let s = "";
-      for (const it of tc.items) if ("str" in it) { s += it.str; if (it.hasEOL) s += "\n"; }
-      if (s.replace(/\s/g, "").length >= 20) {
-        linesToParas(s).forEach((text) => out.push({ kind: looksLikeHeading(text) ? "h" : "p", text, page: p }));
-        continue;
+/** A long PDF opens once this many pages are read. Later pages fill in on the open card. */
+export const PDF_OPEN_AT = 12;
+/** Two pages in a row that never finish means the reader is stuck. Stop, and open what we have. */
+export const PDF_STALL_LIMIT = 2;
+
+export function shouldOpenPdf(pagesRead: number, total: number): boolean {
+  return pagesRead >= total || pagesRead >= PDF_OPEN_AT;
+}
+
+/** Picture pages to recognise before opening. A long scan is shown as its original pages instead of waiting on every page. */
+export function ocrPagesAllowed(total: number): number {
+  return total <= PDF_OPEN_AT ? Math.min(total, 8) : 0;
+}
+
+const pause = () => new Promise<void>((r) => setTimeout(r, 0));
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("timeout")), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
+
+/** Hand the first copy back as soon as it exists, and pass later copies (more pages) to `onGrow`. */
+function streamDoc(produce: (emit: (doc: Doc) => void) => Promise<void>, onGrow?: (doc: Doc) => void): Promise<Doc> {
+  return new Promise((resolve, reject) => {
+    let opened = false;
+    const emit = (doc: Doc) => {
+      if (!opened) { opened = true; resolve(doc); }
+      else onGrow?.(doc);
+    };
+    produce(emit).then(() => {
+      if (!opened) reject(new IngestError("No readable text was found in this file."));
+    }, (e) => {
+      if (!opened) reject(e instanceof IngestError ? e : new IngestError((e as Error).message || "This file couldn't be read."));
+    });
+  });
+}
+
+async function ingestPdf(file: File, onProgress?: (m: string, f: number) => void, onGrow?: (doc: Doc) => void): Promise<Doc> {
+  return streamDoc(async (emit) => {
+    onProgress?.("Reading the file…", 0);
+    const pdfjs = await loadPdfjs();
+    let pdf;
+    try { pdf = await withTimeout(pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), stopAtErrors: false }).promise, 30000); }
+    catch (e) { throw new IngestError((e as Error).name === "PasswordException" ? "This PDF is password-protected." : "This PDF couldn't be read."); }
+    const total = pdf.numPages;
+    const out: Omit<Block, "id">[] = [];
+    const pageStart: number[] = [];
+    const ocr: Record<number, OcrLine[]> = {};
+    const ocrLimit = ocrPagesAllowed(total);
+    let skipped = 0;
+    let stalls = 0;
+    let prev: Doc | null = null;
+    let saved = false;
+    let title = "";
+    try { const m = await withTimeout(pdf.getMetadata(), 3000); title = String((m.info as Record<string, unknown>)?.Title || "").trim(); } catch { /* no metadata */ }
+    if (title.length < 6 || /^(untitled|microsoft word)/i.test(title)) title = baseName(file.name);
+
+    const warningFor = (partial: boolean) => {
+      const recognised = Object.keys(ocr).length;
+      const parts: string[] = [];
+      if (partial) parts.push("Still reading the later pages. You can start; they'll appear as they're read.");
+      if (recognised) parts.push(`${recognised === total ? "This PDF's" : `${recognised} of its ${total} pages'`} words were recognised from the page images, so a few may be wrong. Switch to Original to check against the page.`);
+      if (!partial && skipped) parts.push(`${skipped === 1 ? "1 page" : `${skipped} pages`} couldn't be read as text. Switch to Original to see ${skipped === 1 ? "it" : "them"}.`);
+      return parts.join(" ");
+    };
+    const publish = async (partial: boolean, toc: RawToc[] = []) => {
+      const raw = out.some((b) => b.text.trim()) ? out : [{ kind: "p" as const, text: partial ? "This file is open. Its pages are still being read, and the original pages are available now." : "No text layer was found in this PDF. Switch to Original to read its pages.", page: 1 }];
+      const doc = makeDoc(title, "pdf", "paper", raw, toc, prev?.id);
+      doc.pages = Math.max(total, doc.pages);
+      doc.type = guessType(title, doc.blocks, doc.pages, "pdf", "paper");
+      doc.hasOriginal = true;
+      doc.addedAt = prev?.addedAt ?? doc.addedAt;
+      if (prev?.url) doc.url = prev.url;
+      if (Object.keys(ocr).length) doc.ocr = { ...ocr };
+      const w = warningFor(partial);
+      if (w) doc.warning = w;
+      prev = doc;
+      if (!saved) {
+        saved = true;
+        await withTimeout(import("./originals").then((m) => m.keepOriginal(doc.id, file)), 8000).catch(() => {});
       }
-      onProgress?.(`Recognising the words on page ${p} of ${pdf.numPages} (it has no text layer)`, p / pdf.numPages);
-      const { recognisePage } = await import("./ocr");
-      const lines = await recognisePage(page).catch(() => [] as OcrLine[]);
-      if (lines.length) ocr[p] = lines;
-      ocrParas(lines).forEach((b) => out.push({ ...b, page: p }));
+      emit(doc);
+    };
+
+    let opened = false;
+    let stop = false;
+    try {
+      for (let p = 1; p <= total && !stop; p++) {
+        onProgress?.(`Reading page ${p} of ${total}`, p / total);
+        pageStart[p] = out.length;
+        try {
+          const page = await withTimeout(pdf.getPage(p), 15000);
+          const tc = await withTimeout(page.getTextContent(), 15000);
+          stalls = 0;
+          let s = "";
+          for (const it of tc.items) if ("str" in it) { s += it.str; if (it.hasEOL) s += "\n"; }
+          if (s.replace(/\s/g, "").length >= 20) {
+            linesToParas(s).forEach((text) => out.push({ kind: looksLikeHeading(text) ? "h" : "p", text, page: p }));
+          } else if (Object.keys(ocr).length < ocrLimit) {
+            onProgress?.(`Recognising the words on page ${p} of ${total} (it has no text layer)`, p / total);
+            const { recognisePage } = await import("./ocr");
+            const lines = await withTimeout(recognisePage(page), 20000).catch(() => [] as OcrLine[]);
+            if (lines.length) ocr[p] = lines;
+            const paras = ocrParas(lines);
+            if (paras.length) paras.forEach((b) => out.push({ ...b, page: p }));
+            else skipped++;
+          } else skipped++;
+          page.cleanup();
+        } catch {
+          stalls++;
+          skipped++;
+          if (stalls >= PDF_STALL_LIMIT) { skipped += total - p; stop = true; }
+        }
+        // Open once the first stretch is read, while later pages keep arriving. A short file waits
+        // for the single copy below, so its contents are already in the document you get back.
+        const more = p < total && !stop;
+        if (more && shouldOpenPdf(p, total) && (!opened || p % 24 === 0)) { opened = true; await publish(true); }
+        await pause();
+      }
+      pageStart[total + 1] = out.length;
+      const toc = stalls >= PDF_STALL_LIMIT ? [] : await pdfOutline(pdf, out, pageStart, total);
+      await publish(false, toc);
+    } finally {
+      if (Object.keys(ocr).length) await import("./ocr").then((m) => m.endOcr()).catch(() => {});
+      await pdf.destroy().catch(() => {});
     }
-  } finally {
-    if (Object.keys(ocr).length || out.length === 0) await import("./ocr").then((m) => m.endOcr()).catch(() => {});
-  }
-  pageStart[pdf.numPages + 1] = out.length;
-  // The PDF's own bookmarks (its outline) become the contents, each pointing at the page it opens.
+  }, onGrow);
+}
+
+/** The PDF's own bookmarks, each pointing at the page it opens. One stuck entry can't hold the rest. */
+async function pdfOutline(pdf: { getOutline: () => Promise<unknown>; getDestination: (n: string) => Promise<unknown>; getPageIndex: (ref: never) => Promise<number>; numPages: number }, out: Omit<Block, "id">[], pageStart: number[], total: number): Promise<RawToc[]> {
   const toc: RawToc[] = [];
+  const deadline = Date.now() + 4000;
   try {
     type Item = { title: string; dest: string | unknown[] | null; items: Item[] };
     const walk = async (items: Item[], level: number) => {
       for (const it of items) {
-        if (toc.length >= 2000) return;
+        if (toc.length >= 500 || Date.now() > deadline) return;
         try {
-          const dest = typeof it.dest === "string" ? await pdf.getDestination(it.dest) : it.dest;
+          const dest = typeof it.dest === "string" ? await withTimeout(pdf.getDestination(it.dest), 400) : it.dest;
           const ref = Array.isArray(dest) ? dest[0] : null;
-          const index = ref && typeof ref === "object" ? await pdf.getPageIndex(ref as Parameters<typeof pdf.getPageIndex>[0]) : typeof ref === "number" ? ref : -1;
+          const index = ref && typeof ref === "object" ? await withTimeout(pdf.getPageIndex(ref as never), 400) : typeof ref === "number" ? ref : -1;
           const p = index + 1;
-          if (p >= 1 && p <= pdf.numPages && pageStart[p] < pageStart[p + 1]) toc.push({ title: it.title, level, at: findStart(out, it.title, pageStart[p], pageStart[p + 1]) });
+          if (p >= 1 && p <= total && pageStart[p] < pageStart[p + 1]) toc.push({ title: it.title, level, at: findStart(out, it.title, pageStart[p], pageStart[p + 1]) });
         } catch { /* an entry that points nowhere is skipped */ }
         if (it.items?.length && level < 4) await walk(it.items, level + 1);
       }
     };
-    await walk(((await pdf.getOutline()) || []) as Item[], 1);
+    await walk(((await withTimeout(pdf.getOutline(), 2000)) || []) as Item[], 1);
   } catch { /* no outline */ }
-  let title = "";
-  try { const m = await pdf.getMetadata(); title = String((m.info as Record<string, unknown>)?.Title || "").trim(); } catch { /* no metadata */ }
-  if (title.length < 6 || /^(untitled|microsoft word)/i.test(title)) title = baseName(file.name);
-  const doc = makeDoc(title, "pdf", "paper", out, toc);
-  doc.hasOriginal = true;
-  const recognised = Object.keys(ocr).length;
-  if (recognised) {
-    doc.ocr = ocr;
-    doc.warning = `${recognised === pdf.numPages ? "This PDF's" : `${recognised} of its ${pdf.numPages} pages'`} words were recognised from the page images, so a few may be wrong. Switch to Original to check against the page.`;
-  }
-  return doc;
+  return toc;
 }
 
 function looksLikeHeading(t: string) { return t.length < 80 && /^(\d+(\.\d+)*\.?\s+[A-Z]|abstract$|introduction$|conclusions?$|references$)/i.test(t); }
@@ -179,11 +269,19 @@ function mdParas(t: string): Omit<Block, "id" | "page">[] {
   }
   return out;
 }
-/** A readable web page (from the server's Readability extraction) as a Doc. Links are kept. */
-export function docFromHtml(html: string, meta: { title: string; url: string; site?: string; byline?: string; warning?: string }): Doc {
+/** A readable web page (from the server's Readability extraction) as a Doc. Links are kept. A Wikipedia `articleHtml` is what the page shows, and its paragraphs are the blocks a quote can point at. */
+export function docFromHtml(html: string, meta: { title: string; url: string; site?: string; byline?: string; warning?: string; articleHtml?: string }): Doc {
+  const visual = meta.articleHtml?.trim();
+  if (visual) {
+    try {
+      const d = new DOMParser().parseFromString(`<body>${visual}</body>`, "text/html");
+      const doc = makeDoc(meta.title, "web", "web", paginate(htmlParas(d, true)), [], undefined, meta.warning);
+      return { ...doc, type: "web", url: meta.url, site: meta.site, authors: meta.byline, articleHtml: visual };
+    } catch { /* the visual page had no text; fall back to the simplified extract */ }
+  }
   const d = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
-  const doc = makeDoc(meta.title, "web", "web", paginate(htmlParas(d)));
-  return { ...doc, type: "web", url: meta.url, site: meta.site, authors: meta.byline, warning: meta.warning };
+  const doc = makeDoc(meta.title, "web", "web", paginate(htmlParas(d)), [], undefined, meta.warning);
+  return { ...doc, type: "web", url: meta.url, site: meta.site, authors: meta.byline };
 }
 
 function linksIn(e: Element, text: string): Block["links"] {
@@ -201,16 +299,18 @@ function linksIn(e: Element, text: string): Block["links"] {
   return out.length ? out : undefined;
 }
 
-function htmlParas(d: Document): Omit<Block, "id" | "page">[] {
+function htmlParas(d: Document, plain = false): Omit<Block, "id" | "page">[] {
   d.querySelectorAll("script,style,noscript,template,iframe,svg,nav,form,button").forEach((e) => e.remove());
   const root = d.querySelector("article") || d.querySelector("main") || d.body;
   const SEL = "h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,figcaption,td,div";
   const out: Omit<Block, "id" | "page">[] = [];
   root?.querySelectorAll(SEL).forEach((e) => {
     if (e.querySelector(SEL)) return;
-    const t = norm(e.textContent || "");
+    const raw = e.textContent || "";
+    const t = norm(raw);
     if (!t) return;
-    const text = e.tagName === "LI" ? "• " + t : t;
+    // A visual page (Wikipedia) stores the element's own text, so a selection's offsets match `textContent`.
+    const text = plain ? raw : e.tagName === "LI" ? "• " + t : t;
     out.push({ kind: /^H[1-6]$/.test(e.tagName) ? "h" : "p", text, links: linksIn(e, text) });
   });
   return out;
@@ -232,7 +332,10 @@ async function ingestDocx(file: File): Promise<Doc> {
 }
 
 /* ---------- EPUB ---------- */
-async function ingestEpub(file: File, onProgress?: (m: string, f: number) => void): Promise<Doc> {
+const EPUB_OPEN_AT = 8;
+
+async function ingestEpub(file: File, onProgress?: (m: string, f: number) => void, onGrow?: (doc: Doc) => void): Promise<Doc> {
+  return streamDoc(async (emit) => {
   const JSZip = (await import("jszip")).default;
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const container = await zip.file("META-INF/container.xml")?.async("string");
@@ -256,6 +359,16 @@ async function ingestEpub(file: File, onProgress?: (m: string, f: number) => voi
   /** Where each chapter file's blocks start and end in `out`. */
   const files: Record<string, [number, number]> = {};
   let chapter = 0;
+  let prev: Doc | null = null;
+  let emitted = false;
+  const give = (partial: boolean, toc: RawToc[] = []) => {
+    const doc = makeDoc(title, "epub", "book", out, toc, prev?.id);
+    doc.addedAt = prev?.addedAt ?? doc.addedAt;
+    if (partial) doc.warning = "Still reading the later chapters. You can start; they'll appear as they're read.";
+    prev = doc;
+    emit(doc);
+    emitted = true;
+  };
   for (let k = 0; k < spine.length; k++) {
     onProgress?.(`Reading chapter ${k + 1} of ${spine.length}`, k / spine.length);
     const path = resolve(manifest[spine[k]] || "");
@@ -266,6 +379,9 @@ async function ingestEpub(file: File, onProgress?: (m: string, f: number) => voi
     chapter++;
     files[path] = [out.length, out.length + paras.length];
     paras.forEach((p) => out.push({ ...p, page: chapter }));
+    // A long book opens from its first chapters. A short one is returned whole, below.
+    if (out.length && k < spine.length - 1 && k + 1 >= EPUB_OPEN_AT && (!emitted || (k + 1) % EPUB_OPEN_AT === 0)) give(true);
+    await pause();
   }
   if (!out.length) throw new IngestError("No readable text was found (the book may be DRM-protected).");
 
@@ -316,5 +432,6 @@ async function ingestEpub(file: File, onProgress?: (m: string, f: number) => voi
     if (!range) continue;
     toc.push({ title: n.title, level: Math.min(n.level, 4), at: n.href.includes("#") ? findStart(out, n.title, range[0], range[1]) : range[0] });
   }
-  return makeDoc(title, "epub", "book", out, toc);
+  give(false, toc);
+  }, onGrow);
 }

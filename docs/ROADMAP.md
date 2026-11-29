@@ -8,7 +8,6 @@
 - **Pages as faithful text** (Mozilla Readability on the server), with a warning and "Open in browser" when a page can't be fetched or looks incomplete
 - **Map**: the whole tree as a tidy left-to-right tree (React Flow + d3-hierarchy); click any node to open its trail
 - **Trails**: opening a tree starts at the seed; Resume reloads the last trail; recent trails in the Trails menu
-- **Topics** that can sit under several bigger topics, with cycle protection
 - **Understanding note** per tree, saved as you type, with "Draft with Claude" on request
 - **Claude only on request**: Explain (Educational / Technical / Both) and Ask; definitions come from Wiktionary and Wikipedia
 - **Saving** on this device (IndexedDB), plus backup export and import
@@ -34,3 +33,8 @@ Ready-to-paste prompts for each are in `docs/AI_BUILD_GUIDE.md`; library choices
 6. **Search everything** (MiniSearch) from the command palette
 7. **Galaxy view** across all trees (optional 3D with react-force-graph)
 8. **Export** a tree as Markdown (Obsidian-friendly) or a PDF reading report
+
+### Recently shipped
+- Garbled-extract warnings for PDF and web letter salad
+- Define opens an article chooser (pick Wikipedia or Wiktionary, or write your own)
+- Drag a selection onto the side beside the page to start a linked note

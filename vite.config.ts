@@ -12,6 +12,8 @@ export default defineConfig({
   server: {
     port: webPort,
     strictPort: !!process.env.WEB_PORT,
+    // A temporary public tunnel (trycloudflare.com) is a real Host header. Vite otherwise refuses it.
+    allowedHosts: [".trycloudflare.com"],
     proxy: { "/api": { target: `http://localhost:${apiPort}`, changeOrigin: true } },
   },
 });

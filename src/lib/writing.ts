@@ -41,10 +41,10 @@ export const citeClick = (onOpenPassage: (nodeId: string, blockId: string) => vo
 };
 
 /**
- * Add an excerpt to the end of the writing: the words as a quotation, then, in italics, exactly where they came from,
+ * Add an excerpt to the end of the writing: the words in quotation marks, then, in italics, exactly where they came from,
  * linked so a click opens the source at that passage.
- *   > Painting a wall teaches patience.
- *   > — *from [The Dark Side of Optimization](#cite:nodeId/blockId), Little Almanack, p. 2*
+ *   "Painting a wall teaches patience."
+ *   — *from [The Dark Side of Optimization](#cite:nodeId/blockId), Little Almanack, p. 2*
  */
 export function appendExcerpt(text: string, a: Anchor, from: { title: string; site?: string }): string {
   const t = (text || "").replace(/\s+$/, "");
@@ -53,19 +53,34 @@ export function appendExcerpt(text: string, a: Anchor, from: { title: string; si
 
 /** The quotation itself, as Markdown, with no space around it. */
 export function excerptMarkdown(a: Anchor, from: { title: string; site?: string }): string {
-  const quote = a.quote.replace(/\s+/g, " ").trim();
+  const quote = a.quote.replace(/\s+/g, " ").replace(/"/g, "'").trim();
   const title = from.title.replace(/[[\]*_]/g, "").trim() || "Source";
   const where = [from.site?.replace(/[*_]/g, ""), a.page > 0 ? `p. ${a.page}` : ""].filter(Boolean).join(", ");
-  return `> ${quote}\n> — *from [${title}](#cite:${a.docId}/${a.blockId})${where ? `, ${where}` : ""}*`;
+  return `"${quote}"\n— *from [${title}](#cite:${a.docId}/${a.blockId})${where ? `, ${where}` : ""}*`;
 }
 
+const OLD_EXCERPT = /(^|\n\n)> ?([\s\S]*?)\n> ?— \*from \[([^\]]*)\]\(#cite:([^/\s)]+)\/([^\s)]+)\)([^*]*)\*/g;
+
+/** Rewrite quotations saved with blockquote markers so they read with quotation marks. */
+export function migrateQuotes(text: string): string {
+  if (!text || !text.includes("\n>")) return text;
+  return text.replace(OLD_EXCERPT, (_full, lead, quote, title, node, block, where) => {
+    const words = quote.replace(/\n> ?/g, " ").replace(/\s+/g, " ").replace(/"/g, "'").trim();
+    return `${lead}"${words}"\n— *from [${title}](#cite:${node}/${block})${where}*`;
+  });
+}
+
+const QUOTED_RE = /^"([\s\S]*?)"\n— \*from \[([^\]]*)\]\(#cite:([^/\s)]+)\/([^\s)]+)\)([^*]*)\*\s*$/;
+/** Quotations saved before they used quotation marks. */
 const QUOTE_RE = /^>\s?([\s\S]*?)\n>\s?— \*from \[([^\]]*)\]\(#cite:([^/\s)]+)\/([^\s)]+)\)([^*]*)\*\s*$/;
 /**
  * One paragraph of your writing read as a quotation, for showing on the page: the words in quotes, then the
  * italic source line, with the title linked back to the passage. Null if the paragraph isn't a quotation.
+ * Accepts the quotation-mark form and the older blockquote form.
  */
 export function quoteBlock(raw: string): { text: string; attrib: number; link: { start: number; end: number; href: string } } | null {
-  const m = raw.trim().match(QUOTE_RE);
+  const t = raw.trim();
+  const m = t.match(QUOTED_RE) || t.match(QUOTE_RE);
   if (!m) return null;
   const words = `“${m[1].replace(/\n>\s?/g, " ").replace(/\s+/g, " ").trim()}”`;
   const attrib = words.length + 1;

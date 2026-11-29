@@ -48,7 +48,7 @@
     "@types/node": "^26.6.6",
     "@types/react": "^18.3.31",
     "@types/react-dom": "^18.3.7",
-    "@vitejs/plugin-react": "^4.7.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "concurrently": "^10.0.6",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",

@@ -1,5 +1,5 @@
 import { NavLink, useNavigate } from "react-router-dom";
-import { BookOpen, Download, MoreHorizontal, Moon, Monitor, PanelLeftClose, Plus, Search, Sun, Tags, Trees, Upload } from "lucide-react";
+import { BookOpen, Check, Download, MoreHorizontal, Moon, Monitor, PanelLeftClose, Plus, Search, Sun, Trees, Upload } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useStore } from "../store/useStore";
 import { Kbd } from "./ui";
@@ -12,6 +12,7 @@ import { useSync } from "../lib/sync";
 export function Sidebar() {
   const trees = useStore((s) => s.trees);
   const theme = useStore((s) => s.ui.theme);
+  const tipsEachVisit = useStore((s) => !!s.ui.tipsEachVisit);
   const savedAt = useStore((s) => s.ui.lastSavedAt);
   const sync = useSync();
   const { setUI } = useStore.getState();
@@ -30,11 +31,10 @@ export function Sidebar() {
         <button className="icon-btn" aria-label="Hide sidebar" onClick={() => setUI({ sidebarOpen: false })}><PanelLeftClose size={16} /></button>
       </div>
       <button className="sb-search" onClick={() => setUI({ paletteOpen: true })}><Search size={14} /><span>Search</span><Kbd>⌘K</Kbd></button>
-      <button className="btn btn-primary sb-new" onClick={() => setAdding(true)}><Plus size={15} />New tree</button>
+      <button className="btn btn-primary sb-new" data-coach="new-tree" onClick={() => setAdding(true)}><Plus size={15} />New tree</button>
 
       <div className="sb-section">
         <NavLink to="/" end className="sb-item"><Trees size={16} strokeWidth={1.7} /><span>Your trees</span><span className="sb-count tabular">{trees.length}</span></NavLink>
-        <NavLink to="/topics" className="sb-item"><Tags size={16} strokeWidth={1.7} /><span>Topics</span></NavLink>
       </div>
 
       {recent.length > 0 && (
@@ -61,6 +61,7 @@ export function Sidebar() {
               <button onClick={() => { exportBackup(); setMenu(false); }}><Download size={14} />Export backup</button>
               <button onClick={() => fileRef.current?.click()}><Upload size={14} />Import backup…</button>
               <button onClick={() => { setUI({ theme: nextTheme }); }}>{theme === "dark" ? <Moon size={14} /> : theme === "light" ? <Sun size={14} /> : <Monitor size={14} />}Theme: {theme}</button>
+              <button aria-pressed={tipsEachVisit} onClick={() => setUI(tipsEachVisit ? { tipsEachVisit: false } : { tipsEachVisit: true, coachStep: 0 })}>{tipsEachVisit ? <Check size={14} /> : <span className="sb-check" />}Tips from the start, each visit</button>
               <button onClick={() => { navigate("/components"); setMenu(false); }}>Component gallery</button>
             </div>
           )}

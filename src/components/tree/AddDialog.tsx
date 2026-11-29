@@ -1,6 +1,7 @@
 // Start a tree, branch from a passage, or add straight to a card with no passage (e.g. a paper onto the essay's seed):
 // write an idea, open a web address, add a file, paste text, or look a word up.
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { BookOpen, ExternalLink, FileUp, Globe, PenLine, ClipboardPaste, Plus, Search, X } from "lucide-react";
 import type { Anchor } from "../../data/types";
 import { useStore } from "../../store/useStore";
@@ -105,11 +106,15 @@ export function AddDialog(p: Props) {
     const f = files?.[0];
     if (!f) return;
     setBusy(`Reading ${f.name}…`);
-    const doc = await ingestFile(f, (m) => setBusy(m));
-    finishDoc(doc);
+    let latest: Awaited<ReturnType<typeof ingestFile>> | null = null;
+    const doc = await ingestFile(f, (m) => setBusy(m), (next) => {
+      latest = next;
+      useStore.setState((s) => (s.docs[next.id] ? { docs: { ...s.docs, [next.id]: next } } : {}));
+    });
+    finishDoc(latest ?? doc);
   });
 
-  return (
+  return createPortal(
     <div className="dialog-shade" onMouseDown={p.onClose}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label={p.mode === "tree" ? "Start a tree" : loose ? "Add to this tree" : "Branch from this passage"} onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-head">
@@ -185,6 +190,7 @@ export function AddDialog(p: Props) {
           )}
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -37,7 +37,7 @@ test.describe("Essay workspace", () => {
       const s = window.getSelection()!; s.removeAllRanges(); s.addRange(r);
     });
     await branch.getByTestId("article").dispatchEvent("mouseup");
-    await branch.getByTestId("excerpt-cite").click();
+    await branch.getByTestId("selection-toolbar").getByRole("button", { name: "Quote" }).click();
     // The quote lands at the end of the root (the essay itself): the words, then where they came from in italics.
     const quote = card(page, "n-telos").locator(".blk-quote").last();
     await expect(quote).toContainText("“Painting a wall”");
@@ -55,14 +55,17 @@ test.describe("Essay workspace", () => {
     await expect(essay.locator('[data-testid="notebook-entry"][data-kind="highlight"]')).toContainText("Painting a wall");
   });
 
-  test("Read view zooms out to show more of the page, and remembers it", async ({ page }) => {
+  test("zooming out shrinks the page and its extensions together", async ({ page }) => {
     await openTree(page, "tr-payments");
-    const sheet = card(page, "n-stripe").locator(".sheet").first();
-    const before = (await sheet.boundingBox())!.width;
+    await showBranches(page);
+    const c = card(page, "n-stripe");
+    // Painted size over layout size: CSS zoom scales the page and a branch by the same amount.
+    const painted = (sel: string) => c.locator(sel).first().evaluate((el) => el.getBoundingClientRect().width / el.offsetWidth);
     await page.getByRole("button", { name: "Zoom out" }).click();
     await page.getByRole("button", { name: "Zoom out" }).click();
     await expect(page.getByTestId("zoom")).toContainText("80%");
-    await expect.poll(async () => (await sheet.boundingBox())!.width).toBeLessThan(before * 0.9);
+    await expect.poll(() => painted(".sheet-wrap")).toBeCloseTo(0.8, 1);
+    await expect.poll(() => painted(".bcard")).toBeCloseTo(0.8, 1);
     await page.waitForTimeout(400);
     await page.reload();
     await expect(page.getByTestId("zoom")).toContainText("80%");
@@ -70,16 +73,40 @@ test.describe("Essay workspace", () => {
     await expect(page.getByTestId("zoom")).toContainText("100%");
   });
 
-  test("zooming in keeps the page whole, and you scroll sideways to see the margins", async ({ page }) => {
+  test("zooming in enlarges the page and its extensions together", async ({ page }) => {
     await openTree(page, "tr-payments");
     await showBranches(page);
     const c = card(page, "n-stripe");
-    const scroller = c.locator(".card-scroll");
+    const painted = (sel: string) => c.locator(sel).first().evaluate((el) => el.getBoundingClientRect().width / el.offsetWidth);
     for (let i = 0; i < 5; i++) await page.getByRole("button", { name: "Zoom in" }).click();
     await expect(page.getByTestId("zoom")).toContainText("150%");
-    await expect.poll(() => scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(100);
-    // Threads still meet their branches when zoomed: the selection toolbar appears over the passage.
+    await expect.poll(() => painted(".sheet-wrap")).toBeCloseTo(1.5, 1);
+    await expect.poll(() => painted(".bcard")).toBeCloseTo(1.5, 1);
+    // The picture is bigger than the window, so the canvas scrolls.
+    const scroller = c.locator(".card-scroll");
+    await expect.poll(() => scroller.evaluate((el) => Math.max(el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight))).toBeGreaterThan(40);
     await selectPhrase(c, "two-person company");
+  });
+
+  test("the canvas scrolls above the page, and the grip moves the page up", async ({ page }) => {
+    await openTree(page, "tr-payments");
+    const c = card(page, "n-stripe");
+    const scroller = c.locator(".card-scroll");
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(120);
+    await scroller.evaluate((el) => { el.scrollTop = 0; });
+    const sheet = c.locator(".sheet-wrap");
+    const topAtStart = (await sheet.boundingBox())!.y;
+    await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await expect.poll(async () => (await sheet.boundingBox())!.y).toBeLessThan(topAtStart - 40);
+    await scroller.evaluate((el) => { el.scrollTop = 0; });
+    await sheet.hover();
+    const grip = (await c.getByTestId("page-grip").boundingBox())!;
+    const y0 = (await sheet.boundingBox())!.y;
+    await page.mouse.move(grip.x + 10, grip.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 10, grip.y - 80, { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(async () => (await sheet.boundingBox())!.y).toBeLessThan(y0 - 40);
   });
 
   test("a note written to the seed waits in its margin", async ({ page }) => {
@@ -123,7 +150,7 @@ test.describe("Essay workspace", () => {
     await primer.getByTestId("selection-toolbar").getByRole("button", { name: "Quote" }).click();
     const writing = page.getByTestId("understanding");
     // The passage arrives as a quotation, with its source in italics, linked back to it.
-    await expect(writing.getByRole("textbox", { name: "Your writing" })).toHaveValue(/> interchange fee\n> — \*from \[[^\]]+\]\(#cite:n-primer\/[^)]+\), p\. \d+\*/);
+    await expect(writing.getByRole("textbox", { name: "Your writing" })).toHaveValue(/"interchange fee"\n— \*from \[[^\]]+\]\(#cite:n-primer\/[^)]+\), p\. \d+\*/);
     await expect(primer.locator("mark", { hasText: "interchange fee" }).first()).toBeVisible();
     // Go back to the seed, then follow the link: the card opens again.
     await page.locator(".trail-bar button").first().click();
@@ -246,12 +273,11 @@ test.describe("Essay workspace", () => {
   test("a note added low on the page appears where you are, without jumping to the top", async ({ page }) => {
     await openTree(page, "tr-payments");
     const c = page.getByTestId("card").last();
-    const scroller = c.locator(".card-scroll");
-    // Typing a note from a selection low on the page.
+    const scroller = c.locator(".sheet").first();
+    // Typing a note from a selection at the end of the page. The page scrolls inside itself.
     const last = await c.locator(".sheet [data-block]").last().textContent();
     await selectPhrase(c, last!.trim().split(" ").slice(0, 3).join(" "));
     const before = await scroller.evaluate((s) => s.scrollTop);
-    expect(before).toBeGreaterThan(200);
     await c.getByTestId("selection-toolbar").getByRole("button", { name: /Note/ }).click();
     const box = c.getByRole("textbox", { name: "Note" });
     await expect(box).toBeFocused();

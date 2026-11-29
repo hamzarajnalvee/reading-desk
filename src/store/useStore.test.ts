@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { UIState } from "./useStore";
 
 // jsdom has no IndexedDB: keep persistence in memory for these tests.
 vi.mock("idb-keyval", () => { const m = new Map<string, unknown>(); return { get: async (k: string) => m.get(k), set: async (k: string, v: unknown) => { m.set(k, v); }, del: async (k: string) => { m.delete(k); } }; });
 
-const { useStore, wouldCycle } = await import("./useStore");
+const { useStore, replayTipsOnOpen, wouldCycle } = await import("./useStore");
 const S = () => useStore.getState();
 const anchor = (docId: string, quote = "x") => ({ docId, blockId: `${docId}-p1`, start: 0, end: quote.length, quote, page: 1 });
 
@@ -126,4 +127,10 @@ describe("locked trees", () => {
     S().updateNode("n-telos", { body: "New" });
     expect(S().nodes["n-telos"].body).toBe("New");
   });
+});
+
+describe("tips", () => {
+  const ui = { coachStep: 5 } as UIState;
+  it("keeps the place in the tour", () => expect(replayTipsOnOpen(ui).coachStep).toBe(5));
+  it("starts at tip 1 when tips are shown from the start each visit", () => expect(replayTipsOnOpen({ ...ui, tipsEachVisit: true }).coachStep).toBe(0));
 });

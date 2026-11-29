@@ -66,7 +66,7 @@ export function TreeMap({ tree, path, onOpenPath }: { tree: Tree; path: string[]
 
   const colorMode = theme === "system" ? "system" : theme;
   return (
-    <div className="tree-map" data-testid="tree-map">
+    <div className="tree-map" data-testid="tree-map" data-coach="map">
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} colorMode={colorMode}
         fitView fitViewOptions={{ padding: 0.2, maxZoom: 1 }} minZoom={0.15} maxZoom={1.6}

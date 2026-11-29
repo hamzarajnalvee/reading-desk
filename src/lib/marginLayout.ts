@@ -68,6 +68,11 @@ export function packMargin(items: MarginItem[], pane: number): Record<string, Pa
       const dist = Math.abs(top - it.y);
       if (dist < bestDist) { best = { top, height: fitted }; bestDist = dist; }
     }
+    // A note that isn't tied to a passage still has to sit on the screen. The gap below a full margin would hide it.
+    if (!it.fixed && best.top > pane - MIN) {
+      const top = Math.max(0, pane - MIN);
+      best = { top, height: roomBelow(top, pane, it.height, it.fixed) };
+    }
     out[it.id] = best;
   }
   return out;

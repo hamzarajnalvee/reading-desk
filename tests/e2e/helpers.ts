@@ -1,12 +1,16 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+/** Dismiss the first-run tour if it is on screen, so it doesn't cover the control under test. */
+export async function dismissTips(page: Page) {
+  const skip = page.getByRole("dialog", { name: "Tip" }).getByRole("button", { name: "Skip" });
+  if (await skip.waitFor({ timeout: 1500 }).then(() => true, () => false)) await skip.click();
+}
+
 /** Open a tree (optionally at a trail) with first-run tips dismissed. */
 export async function openTree(page: Page, treeId = "tr-payments", path?: string[]) {
   await page.goto(`/tree/${treeId}${path ? `?path=${path.join(",")}` : ""}`);
   await expect(page.getByTestId("card").first()).toBeVisible();
-  // First-run tips appear shortly after the first card; skip them so they don't cover anything.
-  const skip = page.getByRole("dialog", { name: "Tip" }).getByRole("button", { name: "Skip" });
-  if (await skip.waitFor({ timeout: 1500 }).then(() => true, () => false)) await skip.click();
+  await dismissTips(page);
 }
 
 /** Open the margin of branch cards beside the page (it starts hidden so the page sits alone). */
@@ -47,13 +51,32 @@ export async function selectPhrase(cardEl: Locator, phrase: string) {
 
 /** A point in a card's margin, in view, that no branch covers. */
 export async function emptyMarginPoint(cardEl: Locator) {
-  return cardEl.locator('[data-testid="margin"][data-side="right"]').evaluate((margin) => {
+  const margin = cardEl.locator('[data-testid="margin"][data-side="right"]');
+  // The plane is wider than the window. Bring the strip beside the page into view before choosing a point.
+  await margin.evaluate(async (el) => {
+    const scroller = el.closest(".card-scroll") as HTMLElement | null;
+    if (!scroller) return;
+    const mr = el.getBoundingClientRect();
+    const er = scroller.getBoundingClientRect();
+    // Park the space beside the page in the middle of the window. A point at the window's edge makes the drag scroll, and the page slides under the cursor.
+    scroller.scrollLeft += mr.left - (er.left + er.width * 0.58);
+    // Cards slide to their passages. Wait until they've arrived, or the gap we pick closes under the cursor.
+    const tops = () => [...el.querySelectorAll("[data-branch]")].map((c) => Math.round(c.getBoundingClientRect().top)).join(",");
+    let prev = "";
+    for (let i = 0; i < 20; i++) {
+      const now = tops();
+      if (now && now === prev) return;
+      prev = now;
+      await new Promise((r) => setTimeout(r, 60));
+    }
+  });
+  return margin.evaluate((margin) => {
     const mr = margin.getBoundingClientRect();
-    const cards = [...margin.querySelectorAll("[data-branch]")].map((c) => c.getBoundingClientRect());
-    // Below the card's chapter bar, which stays at the top of the card as it scrolls.
-    const bar = margin.closest(".card-scroll")?.querySelector(".chapter-bar")?.getBoundingClientRect().bottom ?? 0;
-    for (let y = Math.max(160, mr.top + 20, bar + 20); y < window.innerHeight - 40; y += 16) {
-      if (!cards.some((r) => y > r.top - 16 && y < r.bottom + 16)) return { x: mr.left + mr.width / 2, y };
+    const frame = margin.closest(".card-scroll")!.getBoundingClientRect();
+    const x = Math.min(Math.max(mr.left + 64, frame.left + 80), frame.right - 80);
+    for (let y = frame.top + 80; y < frame.bottom - 80; y += 12) {
+      const hit = document.elementFromPoint(x, y) as HTMLElement | null;
+      if (hit && margin.contains(hit) && !hit.closest("[data-branch]")) return { x, y };
     }
     throw new Error("No empty margin space in view");
   });
@@ -65,6 +88,21 @@ export async function dragThreadTo(page: Page, cardEl: Locator, x: number, y: nu
   await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
   await page.mouse.down();
   await page.mouse.move((h.x + x) / 2, (h.y + y) / 2, { steps: 6 });
+  await page.mouse.move(x, y, { steps: 6 });
+  await page.mouse.up();
+}
+
+/** Drag the current text selection onto a point on the open plane (beside the page). */
+export async function dragSelectionTo(page: Page, cardEl: Locator, x: number, y: number) {
+  const start = await cardEl.evaluate(() => {
+    const s = window.getSelection();
+    if (!s || s.isCollapsed || s.rangeCount === 0) throw new Error("No selection");
+    const r = s.getRangeAt(0).getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move((start.x + x) / 2, (start.y + y) / 2, { steps: 6 });
   await page.mouse.move(x, y, { steps: 6 });
   await page.mouse.up();
 }

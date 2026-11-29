@@ -52,6 +52,7 @@ export const OriginalPage = memo(function OriginalPage({ pdf, page, aspect, bloc
   const [W, setW] = useState(0);
   const [seen, setSeen] = useState(false);
   const [runs, setRuns] = useState<PageText[]>(ocr ?? []);
+  const [ratio, setRatio] = useState(aspect);
 
   useEffect(() => {
     const el = box.current;
@@ -59,18 +60,21 @@ export const OriginalPage = memo(function OriginalPage({ pdf, page, aspect, bloc
     const ro = new ResizeObserver(() => setW(el.clientWidth));
     ro.observe(el);
     setW(el.clientWidth);
-    // Draw the image only once the page comes near the screen; the words are placed straight away, so threads find them.
+    // Draw the page, and read its words, only once it comes near the screen. A long file never
+    // extracts every page at once.
     const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); } }, { rootMargin: "1200px 0px" });
     io.observe(el);
     return () => { ro.disconnect(); io.disconnect(); };
   }, []);
 
+  useEffect(() => { setRatio(aspect); }, [aspect]);
   useEffect(() => {
     if (ocr) { setRuns(ocr); return; }
+    if (!seen) return;
     let live = true;
     pageRuns(pdf, page).then((r) => { if (live) setRuns(r); }).catch(() => {});
     return () => { live = false; };
-  }, [pdf, page, ocr]);
+  }, [pdf, page, ocr, seen]);
 
   useEffect(() => {
     if (!seen || !W || !canvas.current) return;
@@ -79,6 +83,7 @@ export const OriginalPage = memo(function OriginalPage({ pdf, page, aspect, bloc
       const p = await pdf.getPage(page);
       if (!live || !canvas.current) return;
       const base = p.getViewport({ scale: 1 });
+      setRatio(base.height / base.width);
       const dpr = Math.min(3, (window.devicePixelRatio || 1) * 1.25);
       const vp = p.getViewport({ scale: (W * dpr) / base.width });
       const cv = canvas.current;
@@ -90,7 +95,7 @@ export const OriginalPage = memo(function OriginalPage({ pdf, page, aspect, bloc
   }, [seen, W, pdf, page]);
 
   const pieces = useMemo(() => alignPieces(blocks, runs), [blocks, runs]);
-  const H = W * aspect;
+  const H = W * ratio;
   const byId = useMemo(() => new Map(blocks.map((b) => [b.id, b])), [blocks]);
 
   const run = (p: Piece, i: number, ox: number, oy: number, body: ReactNode) => {
@@ -114,7 +119,7 @@ export const OriginalPage = memo(function OriginalPage({ pdf, page, aspect, bloc
   const seenBlock = new Set<string>();
 
   return (
-    <div className="ol-page" ref={box} data-page={page} style={{ height: H || undefined, aspectRatio: H ? undefined : `1 / ${aspect}` }}>
+    <div className="ol-page" ref={box} data-page={page} style={{ height: H || undefined, aspectRatio: H ? undefined : `1 / ${ratio}` }}>
       <canvas ref={canvas} className="ol-canvas" aria-hidden />
       {W > 0 && (
         <div className="ol-text">

@@ -1,25 +1,33 @@
 // One card in the stack: a reading surface with its own margin of branches, joined to their passages by threads.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent as RKeyboardEvent, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent } from "react";
 import { AlertTriangle, GripHorizontal, ChevronLeft, ChevronRight, ExternalLink, GitBranch, ListTree, Lock, NotebookPen, RotateCw, X } from "lucide-react";
 import type { Anchor, Content, Tree, TreeNode } from "../../data/types";
 import { useStore } from "../../store/useStore";
 import { DocumentSheet, type MarkSpec } from "../reader/DocumentSheet";
+import { WikiArticle } from "../reader/WikiArticle";
 import { OriginalPages } from "../reader/OriginalPages";
 import { Segmented } from "../ui";
 import { ThreadLayer, type Thread } from "../reader/ThreadLayer";
 import { SELECTION_KEYS, SelectionToolbar, type SelectionAction } from "../reader/SelectionToolbar";
 import { BranchCard, KIND_LABEL, kindClass } from "./BranchCard";
+import { BranchCollection } from "./BranchCollection";
 import { AddDialog } from "./AddDialog";
+import { ArticleChooser } from "./ArticleChooser";
 import { ContentsPanel } from "./ContentsPanel";
 import { contentsLinks, contentsOf, currentEntry } from "../../lib/contents";
 import { markFor, rangeForAnchor, reanchor, selectionAnchor, sentenceAnchorAt } from "../../lib/anchors";
 import { readTransfer } from "../../lib/clipboard";
 import { bodyBlocks, bodyOffset, contentOf } from "../../lib/content";
-import { quoteToEssay, branchAsk, branchDefinition, branchExplanation, branchWikipedia, loadUrl, noteTitle } from "../../lib/actions";
+import { docFromHtml } from "../../lib/ingest";
+import { isWikipedia } from "../../lib/wiki";
+import { quoteToEssay, branchAsk, branchExplanation, branchWikipedia, loadUrl, noteTitle } from "../../lib/actions";
 import { toast } from "../../lib/toast";
 import { clamp, plural } from "../../lib/util";
 import { isTyping } from "../../lib/hooks";
 import { packMargin } from "../../lib/marginLayout";
+import { lineageOf } from "../../lib/lineage";
+import { BRANCH_W, PLANE_ROOM, READING_W, branchSpan, openPlane } from "../../lib/plane";
+import { edgePan, nudgeForDrop } from "../../lib/dragPlace";
 import { trackOf } from "../../lib/tracks";
 import { parseCite } from "../../lib/writing";
 
@@ -44,7 +52,6 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
   const docs = useStore((s) => s.docs);
   const allNodes = useStore((s) => s.nodes);
   const allHighlights = useStore((s) => s.highlights);
-  const savedMarginW = useStore((s) => s.ui.marginWidth);
   const branchesOpen = useStore((s) => !!s.ui.branchesOpen);
   const readingBeside = useStore((s) => s.ui.readingBeside ?? null);
   const { addBranch, updateNode, addAnchor, removeAnchor, replaceAnchor, addHighlight, updateHighlight, removeHighlight, setUI } = useStore.getState();
@@ -58,6 +65,37 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
   const originalOn = useStore((s) => !!(doc?.hasOriginal && s.ui.originalView?.[doc.id]));
   const setOriginal = (on: boolean) => { if (doc) setUI({ originalView: { ...useStore.getState().ui.originalView, [doc.id]: on } }); };
   const children = useMemo(() => Object.values(allNodes).filter((n) => n.parentId === node.id).sort((a, b) => a.createdAt - b.createdAt), [allNodes, node.id]);
+  // A Wikipedia page saved before its images were kept fills them in the next time it is opened.
+  useEffect(() => {
+    const url = doc?.url;
+    if (!doc || !url || doc.articleHtml || !isWikipedia(url) || node.pending) return;
+    let live = true;
+    fetch(`/api/fetch?url=${encodeURIComponent(url)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { articleHtml?: string } | null) => {
+        if (!live || !j?.articleHtml) return;
+        const s = useStore.getState();
+        const used = Object.values(s.nodes).some((n) => n.anchors.some((a) => a.docId === node.id)) || s.highlights.some((h) => h.nodeId === node.id);
+        if (used) { s.updateDoc(doc.id, { articleHtml: j.articleHtml }); return; }
+        try {
+          const fresh = docFromHtml(j.articleHtml, { title: doc.title, url, site: doc.site, byline: doc.authors, warning: doc.warning, articleHtml: j.articleHtml });
+          s.updateDoc(doc.id, {
+            articleHtml: j.articleHtml,
+            blocks: fresh.blocks.map((b, i) => ({ ...b, id: `${doc.id}-b${i + 1}` })),
+            pages: fresh.pages,
+            toc: fresh.toc,
+          });
+        } catch { s.updateDoc(doc.id, { articleHtml: j.articleHtml }); }
+      })
+      .catch(() => {});
+    return () => { live = false };
+  }, [doc, node.id, node.pending]);
+  const openWikiLink = (href: string, title: string) => {
+    if (locked) { window.open(href, "_blank", "noopener"); return; }
+    const existing = children.find((c) => c.url === href);
+    if (existing) { onOpen(existing.id); return; }
+    setUI({ reader: { url: href, title: title || href, treeId: tree.id, parentId: node.id, anchor: null } });
+  };
   const kidsByParent = useMemo(() => {
     const m = new Map<string, TreeNode[]>();
     for (const n of Object.values(allNodes)) {
@@ -100,13 +138,51 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
   const marginLeftRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
   const dragSelRef = useRef<Anchor | null>(null);
+  const panRef = useRef(0);
+  const panAt = useRef<{ x: number; y: number; draw?: () => void } | null>(null);
+  const stopPan = () => {
+    if (panRef.current) cancelAnimationFrame(panRef.current);
+    panRef.current = 0;
+    panAt.current = null;
+  };
+  /** While a passage is being placed, scroll the canvas when the pointer nears an edge so the plane keeps up. */
+  const followCursor = (x: number, y: number, draw?: () => void) => {
+    if (compact) return;
+    panAt.current = { x, y, draw };
+    if (panRef.current) return;
+    const tick = () => {
+      const at = panAt.current;
+      const scroller = scrollRef.current;
+      if (!at || !scroller) { panRef.current = 0; return; }
+      const { dx, dy } = edgePan(scroller.getBoundingClientRect(), at.x, at.y);
+      if (dx || dy) {
+        const maxX = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+        const maxY = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        const left = clamp(scroller.scrollLeft + dx, 0, maxX);
+        const top = clamp(scroller.scrollTop + dy, 0, maxY);
+        if (left !== scroller.scrollLeft || top !== scroller.scrollTop) {
+          scroller.scrollLeft = left;
+          scroller.scrollTop = top;
+          at.draw?.();
+        }
+      }
+      panRef.current = requestAnimationFrame(tick);
+    };
+    panRef.current = requestAnimationFrame(tick);
+  };
+  useEffect(() => () => { if (panRef.current) cancelAnimationFrame(panRef.current); }, []);
 
   const [sel, setSel] = useState<Sel | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [hotId, setHotId] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const [layout, setLayout] = useState<{ tops: Record<string, number>; threads: Thread[]; leftOn: boolean; padL?: number; colSide?: "left" | "right" | null; colH?: number; scrolls: Record<string, number>; pane: number }>({ tops: {}, threads: [], leftOn: false, scrolls: {}, pane: 720 });
+  const [layout, setLayout] = useState<{ tops: Record<string, number>; outset: Record<string, number>; threads: Thread[]; leftOn: boolean; colSide?: "left" | "right" | null; colH?: number; scrolls: Record<string, number>; pane: number; pageLeft: number; pageTop: number; planeW: number; planeH: number; sheetW: number }>({ tops: {}, outset: {}, threads: [], leftOn: false, scrolls: {}, pane: 720, pageLeft: 0, pageTop: 0, planeW: 0, planeH: 0, sheetW: 680 });
+  /** The branch nearest the line you're reading, and one you chose by clicking. Clicking holds until the line moves to another passage. */
+  const [passageRoot, setPassageRoot] = useState<string | null>(null);
+  const [pinned, setPinned] = useState<string | null>(null);
+  const kidsRef = useRef(children);
+  kidsRef.current = children;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const [caretY, setCaretY] = useState<number | null>(null);
@@ -115,6 +191,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
   const [flash, setFlash] = useState<string | null>(null);
   const [hlMenu, setHlMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [branchAt, setBranchAt] = useState<Anchor | null>(null);
+  const [chooser, setChooser] = useState<{ query: string; anchor: Anchor; x: number } | null>(null);
   const [writing, setWriting] = useState(writable && !node.body);
   const [draft, setDraft] = useState(node.body || "");
   const writerRef = useRef<HTMLTextAreaElement>(null);
@@ -123,12 +200,10 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
   const [tocOpen, setTocOpen] = useState(false);
   const [tocHere, setTocHere] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
-  const [dragMarginW, setDragMarginW] = useState<number | null>(null);
-  const marginW = dragMarginW ?? savedMarginW;
-  /** Read view zoom. The page and its margins are scaled as one (CSS zoom), so on-screen distances are divided by it to get page units. */
+  /** The page and the extensions around it scale as one picture. Distances on screen are divided by this to get page units. */
   const zoom = useStore((s) => (compact ? 1 : s.ui.readZoom ?? 1));
-  // The zoomed box collapses to nothing under CSS zoom unless it has an explicit width.
-  // That width is the page itself, so zoom scales it instead of stretching it to the window.
+  // CSS zoom collapses the box unless it has an explicit width. That width is the canvas,
+  // so zoom scales the page and its extensions instead of stretching them to the window.
   const [frameW, setFrameW] = useState(0);
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
@@ -138,20 +213,13 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     const ro = new ResizeObserver(apply);
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [zoom, layout.padL, marginW, branchesOpen]);
-  // The room on screen for the page and its margins, in page units. It comes from the scroller, not the
-  // canvas, so the page can shrink to fit the window without the canvas measuring itself. Zoomed in, the
-  // page keeps its full width and you scroll sideways instead.
-  const [viewW, setViewW] = useState(0);
+  }, [zoom, layout.planeW, branchesOpen]);
+  // The page fills a screen of the plane. The words scroll inside it.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || compact) return;
     const apply = () => {
-      const stage = scroller.querySelector(".zoom-stage") as HTMLElement | null;
-      const cs = stage ? getComputedStyle(stage) : null;
-      const pad = cs ? parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) : 0;
-      const w = Math.floor((scroller.clientWidth - pad) / Math.min(zoom, 1));
-      setViewW((prev) => (prev === w ? prev : w));
+      scroller.style.setProperty("--workspace-h", `${scroller.clientHeight}px`);
     };
     apply();
     const ro = new ResizeObserver(apply);
@@ -159,24 +227,28 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     return () => ro.disconnect();
   }, [zoom, compact]);
   const sheetWidth = useStore((s) => (compact ? undefined : s.ui.sheetWidth));
+  const sheetHeight = useStore((s) => (compact ? undefined : s.ui.sheetHeight));
   const sheetShift = useStore((s) => (compact ? 0 : s.ui.sheetShift ?? 0));
-  const [livePage, setLivePage] = useState<{ w?: number; x: number } | null>(null);
-  const pageW = livePage?.w ?? sheetWidth, pageX = livePage?.x ?? sheetShift;
-  /** Drag the page's grip to slide it sideways, or its edge to make it wider or narrower. Double-click either to reset. */
-  const startPageDrag = (mode: "move" | "size") => (e: RPointerEvent) => {
+  const sheetLift = useStore((s) => (compact ? 0 : s.ui.sheetLift ?? 0));
+  const [livePage, setLivePage] = useState<{ w?: number; h?: number; x: number; y: number } | null>(null);
+  const pageW = livePage?.w ?? sheetWidth, pageH = livePage?.h ?? sheetHeight, pageX = livePage?.x ?? sheetShift, pageY = livePage?.y ?? sheetLift;
+  /** Drag the grip to move the page, its right edge to change the width, its foot to change the height. Double-click a handle to reset it. */
+  const startPageDrag = (mode: "move" | "size" | "height") => (e: RPointerEvent) => {
     e.preventDefault(); e.stopPropagation();
-    const x0 = e.clientX, z = zRef.current;
-    const w0 = sheetRef.current?.offsetWidth || 680, s0 = sheetShift;
-    let next = { w: sheetWidth, x: s0 };
+    const x0 = e.clientX, y0 = e.clientY, z = zRef.current;
+    const w0 = sheetRef.current?.offsetWidth || 680, h0 = sheetRef.current?.offsetHeight || 640, s0 = sheetShift, l0 = sheetLift;
+    let next = { w: sheetWidth, h: sheetHeight, x: s0, y: l0 };
     const move = (ev: PointerEvent) => {
-      const dx = (ev.clientX - x0) / z;
+      const dx = (ev.clientX - x0) / z, dy = (ev.clientY - y0) / z;
       // Widening from the right edge keeps the left edge still: the page grows by dx and shifts by half of it.
-      next = mode === "move" ? { w: sheetWidth, x: Math.round(clamp(s0 + dx, -4000, 4000)) } : { w: Math.round(clamp(w0 + dx, 360, 1200)), x: Math.round(clamp(s0 + dx / 2, -4000, 4000)) };
+      if (mode === "move") next = { ...next, x: Math.round(clamp(s0 + dx, -4000, 4000)), y: Math.round(clamp(l0 + dy, -160, 160)) };
+      else if (mode === "height") next = { ...next, h: Math.round(clamp(h0 + dy, 280, 1400)) };
+      else next = { ...next, w: Math.round(clamp(w0 + dx, 360, 1200)), x: Math.round(clamp(s0 + dx / 2, -4000, 4000)) };
       setLivePage(next);
     };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      setUI({ sheetWidth: next.w, sheetShift: next.x }); setLivePage(null);
+      setUI({ sheetWidth: next.w, sheetHeight: next.h, sheetShift: next.x, sheetLift: next.y }); setLivePage(null);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -189,20 +261,29 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
   const clearSel = () => { window.getSelection()?.removeAllRanges(); setSel(null); };
 
   /* ---------- margin layout ---------- */
-  /** Which margin a branch is shown in: its own side, or the right when the left margin is hidden (narrow cards). */
+  /** Which side of the page a branch sits on. Both sides stay available; the plane grows to hold them. */
   const sideOf = useCallback((c: TreeNode, leftOn: boolean): "left" | "right" => (c.side === "left" && leftOn ? "left" : "right"), []);
   const compute = useCallback(() => {
-    const canvas = canvasRef.current, margin = marginRef.current, sheet = sheetRef.current, marginL = marginLeftRef.current;
-    if (!canvas || !margin || !sheet) return;
-    if (!margin.offsetParent) { setLayout((p) => (p.threads.length ? { tops: {}, threads: [], leftOn: p.leftOn, scrolls: {}, pane: p.pane } : p)); return; }
+    const canvas = canvasRef.current, sheet = sheetRef.current;
+    if (!canvas || !sheet) return;
+    const margin = marginRef.current, marginL = marginLeftRef.current;
+    const shown = !!margin?.offsetParent;
     const leftOn = !!marginL?.offsetParent;
-    const cr = canvas.getBoundingClientRect(), mr = margin.getBoundingClientRect(), sr = sheet.getBoundingClientRect();
+    const cr = canvas.getBoundingClientRect();
     // `zoom` on the page scales pointer events, but not every browser scales getBoundingClientRect.
     // Measure which one this is, so a card lands on the passage instead of below it.
     const zoomBox = canvas.closest(".zoom-box") as HTMLElement | null;
     const zoomRect = zoomBox?.getBoundingClientRect().height || 0;
     const z = zoomRect > 0 ? zoomBox!.offsetHeight / zoomRect : 1;
-    const ml = leftOn ? marginL!.getBoundingClientRect() : null;
+    const scroller = scrollRef.current;
+    const viewH = (scroller?.clientHeight ?? 800) / (z || 1);
+    const viewW = Math.floor((scroller?.clientWidth ?? 900) / Math.min(zoom, 1));
+    const pane = Math.max(220, Math.round(viewH - 20));
+    const sr = sheet.getBoundingClientRect();
+    const mr = shown && margin ? margin.getBoundingClientRect() : null;
+    const ml = shown && leftOn && marginL ? marginL.getBoundingClientRect() : null;
+    const pageBox = (sheet.querySelector(":scope > .sheet") as HTMLElement | null)?.getBoundingClientRect();
+    const clip = pageBox && pageBox.height > 40 ? pageBox : null;
     const all = children.map((c) => {
       let y: number | null = null;
       const ys: { y: number; i: number }[] = [];
@@ -210,20 +291,28 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
         const m = markFor(sheet, c.id, a.blockId);
         if (!m) continue;
         const r = m.getBoundingClientRect();
+        // A branch stays hidden until its passage is on the screen you're reading.
+        if (clip && (r.bottom < clip.top + 2 || r.top > clip.bottom - 2)) continue;
         if (y == null) y = (r.top - cr.top) / z;
         ys.push({ y: (r.top - cr.top + Math.min(r.height, 26) / 2) / z, i });
       }
-      if (y == null && c.marginY != null) y = c.marginY;
+      // A branch with no passage sits beside the page, not in the empty room above it.
+      if (y == null && c.anchors.length === 0 && c.marginY != null) {
+        const beside = PLANE_ROOM + pageY + 24;
+        y = c.marginY < PLANE_ROOM ? beside + Math.min(c.marginY, 180) : c.marginY;
+      }
       // While you type on the page its links aren't drawn, so linked cards keep the place they had.
       if (y == null && writing && layoutRef.current.tops[c.id] != null) y = layoutRef.current.tops[c.id] + 6;
       return { c, y, ys: writing ? [] : ys, side: sideOf(c, leftOn) };
     }).filter((o): o is { c: TreeNode; y: number; ys: { y: number; i: number }[]; side: "left" | "right" } => o.y != null).sort((p, q) => p.y - q.y);
     const tops: Record<string, number> = {};
+    const outset: Record<string, number> = {};
     const scrolls: Record<string, number> = {};
     const threads: Thread[] = [];
-    let padL = 0;
-    const viewH = (scrollRef.current?.clientHeight ?? 800) / z;
-    const pane = Math.max(220, Math.round(viewH - 20));
+    let lowest = 0;
+    // The passage you're on stays full, with the branches that grew from it. The rest shrink to titles.
+    const lineage = lineageOf(allNodes, node.id, pinned ?? passageRoot);
+    const quiet = (id: string) => lineage.full.size > 0 && !lineage.full.has(id);
     /** Content height, not the height we last fitted the card to, so a long card stays in its scroll. */
     const contentHeight = (id: string) => {
       const el = cardRefs.current.get(id);
@@ -245,7 +334,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     for (const side of ["left", "right"] as const) {
       const items = all.filter((o) => o.side === side);
       // A narrow card hides the left margin; its branches move to the right one, so there's nothing to lay out here.
-      if (!items.length || (side === "left" && !ml)) continue;
+      if (!mr || !items.length || (side === "left" && !ml)) continue;
       // Linked cards stay level with the passage that opened them. A card that's taller than the
       // screen (or than the gap beside that passage) scrolls inside itself instead of pushing the rest down.
       // Card `top` is relative to the margin; passage positions are relative to the canvas.
@@ -255,9 +344,9 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
         // Pack from the passage. A drag is applied afterwards, from wherever the card
         // actually landed, so a card that was pushed down still moves by the whole drag.
         y: Math.max(0, Math.round(o.y - originY - 6)),
-        height: o.c.size?.h ?? contentHeight(o.c.id),
+        height: quiet(o.c.id) ? 72 : (o.c.size?.h ?? contentHeight(o.c.id)),
         anchored: o.c.anchors.length > 0,
-        fixed: !!o.c.size,
+        fixed: !quiet(o.c.id) && !!o.c.size,
       })), pane);
       // Threads leave the page from the edge nearest the card's margin and meet the card level with the passage.
       const x1 = (side === "left" ? sr.left - cr.left : sr.right - cr.left) / z;
@@ -270,46 +359,64 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
         const full = o.c.size?.h ?? contentHeight(o.c.id);
         if (!o.c.size && place.height < full - 2) scrolls[o.c.id] = place.height;
         const cardTop = originY + top;
+        lowest = Math.max(lowest, cardTop + place.height);
         // A card dragged further from the page takes its thread with it.
         const away = o.c.nudge?.away || 0, cx2 = x2 + (side === "left" ? -away : away);
         o.ys.forEach(({ y, i }) => threads.push({ key: `${o.c.id}:${i}`, annId: o.c.id, ai: i, kind: kindClass(o.c), x1: Math.round(x1), y1: Math.round(y), x2: Math.round(cx2), y2: Math.round(Math.min(Math.max(y, cardTop + 18), cardTop + place.height - 18)) }));
       }
+      // Children of the active branch step out beside it, on this canvas. A further click opens the next column.
+      if (lineage.rootId && tops[lineage.rootId] != null && sideOf(allNodes[lineage.rootId], leftOn) === side) {
+        const root = allNodes[lineage.rootId];
+        const rootW = quiet(root.id) ? 220 : (root.size?.w ?? (root.kind === "source" ? READING_W : BRANCH_W));
+        let x = rootW + 28;
+        for (const col of lineage.columns) {
+          let y = tops[col.parentId] ?? tops[lineage.rootId];
+          for (const card of col.cards) {
+            const h = card.full ? Math.max(96, contentHeight(card.id)) : 72;
+            tops[card.id] = y;
+            outset[card.id] = x;
+            y += h + 12;
+            lowest = Math.max(lowest, originY + y);
+          }
+          x += BRANCH_W + 20;
+        }
+      }
     }
-    // Anything pushed out past the left edge (a card dragged far out, a stretched card, the page slid left) can't be
-    // scrolled to, so the canvas grows on the left until it all fits; when it's brought back, the room goes again.
-    let minLeft = (sr.left - cr.left) / z;
-    cardRefs.current.forEach((el) => { if (el.offsetParent) minLeft = Math.min(minLeft, (el.getBoundingClientRect().left - cr.left) / z); });
-    const EDGE = 16, prevPad = layoutRef.current.padL || 0;
-    // Grow only when something is actually cut off, give room back only when there's plenty spare (so it settles),
-    // and stop growing if more room doesn't help: some things on the left don't move with the padding, and chasing
-    // them would redraw forever.
-    padL = minLeft < 0 ? prevPad - minLeft + EDGE : minLeft > EDGE * 4 ? Math.max(0, prevPad - (minLeft - EDGE)) : prevPad;
-    padL = Math.min(Math.ceil(padL), 6000);
-    const g = padGuard.current;
-    // Room was added last time and the left edge didn't come into view: more room won't help, so stop growing.
-    // (Only when nothing else moved in between: while you drag the page or a card, each pass sees a new position.)
-    const key = `${pageX}|${pageW}|${z}|${marginW}|${Object.values(tops).join(",")}`;
-    if (padL > prevPad && g.key === key && g.from < prevPad && g.pad === prevPad && minLeft <= g.minLeft + 0.5) padL = prevPad;
-    if (padL !== prevPad) { g.from = prevPad; g.pad = padL; g.minLeft = minLeft; g.key = key; }
-    const next = { tops, threads, leftOn, padL: Math.ceil(padL), colSide, colH, scrolls, pane };
+    // Each branch keeps its own width. The plane grows to cover the furthest one, with room to pan past it.
+    const reach = (side: "left" | "right") => {
+      if (!shown) return 0;
+      let n = 0;
+      for (const c of children) {
+        if (sideOf(c, leftOn) !== side) continue;
+        const w = c.size?.w ?? (readingBeside === c.id ? READING_W : BRANCH_W);
+        n = Math.max(n, branchSpan(w, c.nudge?.away || 0, readingBeside === c.id));
+      }
+      if (lineage.rootId && sideOf(allNodes[lineage.rootId], leftOn) === side) n += lineage.columns.length * (BRANCH_W + 36);
+      return n;
+    };
+    const sheetW = Math.max(280, Math.round(pageW || sheet.offsetWidth || 680));
+    const sheetH = Math.max(200, Math.round(pageH || sheet.offsetHeight || 560));
+    const plane = openPlane({ pageW: sheetW, pageH: sheetH, pageX, pageY, leftReach: reach("left"), rightReach: reach("right"), lowest, viewW, viewH: Math.round(viewH) });
+    const next = { tops, outset, threads, leftOn, colSide, colH, scrolls, pane, pageLeft: plane.pageLeft, pageTop: plane.pageTop, planeW: plane.width, planeH: plane.height, sheetW };
     setLayout((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-  }, [children, sideOf, writing, compact, pageX, pageW, marginW]);
+  }, [children, allNodes, sideOf, writing, compact, pageX, pageY, pageW, pageH, zoom, readingBeside, pinned, passageRoot, node.id]);
   const raf = useRef(0);
-  const padGuard = useRef({ from: 0, pad: 0, minLeft: 0, key: "" });
-  const padSeen = useRef(0);
-  // Padding that makes room for a card past the left edge would slide the seed. Once that padding is
-  // actually in the page, scroll by the same amount so the seed stays where it was.
+  // Growing the plane on the left would slide the page. Scroll by the same amount, less whatever
+  // the reader just dragged, so a wider branch opens space and a dragged page follows the pointer.
+  const placeSeen = useRef<{ pageLeft: number; pageX: number } | null>(null);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
-    const pad = layout.padL || 0;
-    const prev = padSeen.current;
-    padSeen.current = pad;
-    if (!scroller || pad === prev) return;
+    const next = { pageLeft: layout.pageLeft, pageX };
+    const prev = placeSeen.current;
+    placeSeen.current = next;
+    if (!prev || !scroller || !layout.planeW) return;
+    const d = (next.pageLeft - prev.pageLeft) - (next.pageX - prev.pageX);
+    if (!d) return;
     const box = scroller.querySelector(".zoom-box") as HTMLElement | null;
     const rectH = box?.getBoundingClientRect().height || 0;
     const z = rectH > 0 ? box!.offsetHeight / rectH : 1;
-    scroller.scrollLeft = Math.max(0, scroller.scrollLeft + (pad - prev) / (z || 1));
-  }, [layout.padL]);
+    scroller.scrollLeft = Math.max(0, scroller.scrollLeft + d / (z || 1));
+  }, [layout.pageLeft, layout.planeW, pageX]);
   // Zoom keeps the page in the middle of the canvas, so space opens evenly above, below, and to either side.
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -324,7 +431,15 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     return () => cancelAnimationFrame(id);
   }, [zoom, compact]);
   const scheduleLayout = useCallback(() => { cancelAnimationFrame(raf.current); raf.current = requestAnimationFrame(compute); }, [compute]);
-  useLayoutEffect(() => { compute(); }, [compute, editingId, focusId, writing, compact, branchesOpen, layout.leftOn, zoom, pageW, pageX, originalOn]);
+  // The words scroll inside the page. As a linked passage comes into view, its branch appears.
+  useEffect(() => {
+    const wrap = sheetRef.current;
+    const page = wrap?.querySelector(":scope > .sheet");
+    if (!page) return;
+    page.addEventListener("scroll", scheduleLayout, { passive: true });
+    return () => page.removeEventListener("scroll", scheduleLayout);
+  }, [scheduleLayout, content.id, writing, originalOn]);
+  useLayoutEffect(() => { compute(); }, [compute, editingId, focusId, writing, compact, branchesOpen, layout.leftOn, zoom, pageW, pageH, pageX, pageY, originalOn]);
   // Padding changes resize the canvas, which the ResizeObserver below picks up; a second pass settles it.
   useEffect(() => {
     const ro = new ResizeObserver(scheduleLayout);
@@ -337,7 +452,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     cardRefs.current.forEach((el) => ro.observe(el));
     document.fonts?.ready.then(scheduleLayout);
     return () => ro.disconnect();
-  }, [scheduleLayout, children]);
+  }, [scheduleLayout, children, pinned, passageRoot]);
 
   /* ---------- selection ---------- */
   const readSelection = useCallback(() => {
@@ -380,7 +495,11 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     switch (a) {
       case "highlight": addHighlight(node.id, an); break;
       case "note": newNote([an], undefined, side); break;
-      case "define": place(branchDefinition(tree.id, node.id, an)); break;
+      case "define": {
+        const query = an.quote.replace(/^[^\w]+|[^\w]+$/g, "").slice(0, 80) || an.quote;
+        setChooser({ query, anchor: an, x: sel.tx });
+        break;
+      }
       case "explain": place(branchExplanation(tree.id, node.id, an)); break;
       case "wikipedia": place(branchWikipedia(tree.id, node.id, an)); break;
       case "ask": place(branchAsk(tree.id, node.id, an)); break;
@@ -397,14 +516,18 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
 
   /* ---------- threads ---------- */
   const finishThread = (from: Drag["from"], cx: number, cy: number, snapped: Anchor | null) => {
-    const el = document.elementFromPoint(cx, cy) as HTMLElement | null;
+    // The space beside the page ignores the pointer while the thread is out. Flush hit testing once it listens again.
+    void canvasRef.current?.offsetWidth;
+    // The chapter bar sticks over the top of the plane, so a release there still belongs to the canvas under it.
+    const stack = document.elementsFromPoint(cx, cy);
+    const el = (stack.find((n) => n === canvasRef.current || canvasRef.current?.contains(n)) as HTMLElement | undefined) ?? (stack[0] as HTMLElement | undefined) ?? null;
     if (!snapped && (!el || !canvasRef.current?.contains(el))) return;
     const card = el?.closest("[data-branch]") as HTMLElement | null;
     const sentence = () => snapped || (sheetRef.current ? sentenceAnchorAt(content, cx, cy, sheetRef.current) : null);
     if (from.anchor) {
       const an = from.anchor;
       if (card) { addAnchor(card.dataset.branch!, an); toast("Linked to that branch"); }
-      else if (el?.closest(".margin")) newNote([an], undefined, (el.closest(".margin") as HTMLElement).dataset.side === "left" ? "left" : "right");
+      else if (placeOnPlane(an, el, cx, cy)) { /* the note is left where the pointer stopped */ }
       else if (el?.closest(".sheet") || snapped) {
         const t = sentence();
         if (t && !(t.blockId === an.blockId && t.start < an.end && t.end > an.start)) newNote([an, t]);
@@ -418,6 +541,32 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
       const t = sentence();
       if (t) { addAnchor(from.nodeId, t); toast("Linked to the passage"); }
     }
+  };
+  /**
+   * Dropping off the page — beside it, or in the room above or below — starts a linked note there.
+   * Returns false when the pointer is still on the words, so a drop on another sentence can link both.
+   */
+  const placeOnPlane = (anchor: Anchor, el: HTMLElement | null, cx: number, cy: number) => {
+    if (compact || !el || !canvasRef.current?.contains(el) || el.closest(".sheet")) return false;
+    const canvas = canvasRef.current, sheet = sheetRef.current;
+    if (!canvas || !sheet) return false;
+    const margin = el.closest(".margin") as HTMLElement | null;
+    const p = toCanvas(cx, cy);
+    const z = zRef.current || 1;
+    const cr = canvas.getBoundingClientRect();
+    const sr = sheet.getBoundingClientRect();
+    const range = rangeForAnchor(sheet, anchor);
+    const pr = range?.getBoundingClientRect();
+    const passageY = pr ? (pr.top - cr.top) / z : p.y;
+    const { side, nudge } = nudgeForDrop(
+      p,
+      { left: (sr.left - cr.left) / z, right: (sr.right - cr.left) / z },
+      passageY,
+      margin ? (margin.dataset.side === "left" ? "left" : "right") : undefined,
+    );
+    const id = newNote([anchor], undefined, side);
+    if (nudge) updateNode(id, { nudge });
+    return true;
   };
   /** The sentence under the cursor, and where on the page the thread should meet it. */
   const phraseAt = (clientX: number, clientY: number, nodeId?: string) => {
@@ -457,18 +606,27 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
       const p = hit ? toCanvas(hit.x, hit.y) : toCanvas(ev.clientX, ev.clientY);
       setDrag({ from, x1, y1, x2: p.x, y2: p.y });
     };
-    const move = (ev: PointerEvent) => { last = ev; if (!frame) frame = requestAnimationFrame(paint); };
+    const move = (ev: PointerEvent) => {
+      last = ev;
+      if (from.anchor) followCursor(ev.clientX, ev.clientY, paint);
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
     const up = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
       if (frame) cancelAnimationFrame(frame);
+      stopPan();
       const hit = phraseAt(ev.clientX, ev.clientY, from.nodeId);
       canvasRef.current?.classList.remove("threading");
       glowPhrase(null);
       setDrag(null);
+      setDropOn(false);
       finishThread(from, ev.clientX, ev.clientY, hit?.anchor ?? snapped);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
   const startThread = (from: Drag["from"], x1: number, y1: number, e: RPointerEvent) => {
     e.preventDefault(); e.stopPropagation();
@@ -476,6 +634,62 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     if (from.anchor && !compact && !branchesOpen) setUI({ branchesOpen: true });
     setDrag({ from, x1, y1, x2: x1, y2: y1 });
     trackThread(from, x1, y1);
+  };
+
+  /** True when the pointer is over the current text selection (so a drag can pull it onto the plane). */
+  const pointerInSelection = (clientX: number, clientY: number) => {
+    const s = window.getSelection();
+    if (!s || s.isCollapsed || s.rangeCount === 0) return false;
+    const rects = s.getRangeAt(0).getClientRects();
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2) return true;
+    }
+    return false;
+  };
+
+  /** After selecting, drag the selection onto the open plane beside the page to start a linked note. */
+  const onSheetPointerDown = (e: RPointerEvent) => {
+    if (locked || writing || e.button !== 0 || !sel) return;
+    if ((e.target as HTMLElement).closest("button, a, input, textarea, .sel-toolbar, .thread-handle")) return;
+    if (!pointerInSelection(e.clientX, e.clientY)) return;
+    // Own the gesture: stop the browser starting an HTML5 text-drag that would skip pointerup.
+    e.preventDefault();
+    const an = sel.anchor;
+    const startX = e.clientX, startY = e.clientY;
+    let started = false;
+    const draw = (clientX: number, clientY: number) => {
+      const p = toCanvas(clientX, clientY);
+      setDrag((d) => (d ? { ...d, x2: p.x, y2: p.y } : d));
+    };
+    const move = (ev: PointerEvent) => {
+      ev.preventDefault();
+      const dx = ev.clientX - startX, dy = ev.clientY - startY;
+      if (!started && dx * dx + dy * dy < 64) return;
+      if (!started) {
+        started = true;
+        if (!compact && !branchesOpen) setUI({ branchesOpen: true });
+        canvasRef.current?.classList.add("threading");
+        const p = toCanvas(startX, startY);
+        setDrag({ from: { anchor: an }, x1: p.x, y1: p.y, x2: p.x, y2: p.y });
+      }
+      followCursor(ev.clientX, ev.clientY, () => draw(ev.clientX, ev.clientY));
+      draw(ev.clientX, ev.clientY);
+    };
+    const end = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      stopPan();
+      canvasRef.current?.classList.remove("threading");
+      setDrag(null);
+      setDropOn(false);
+      if (!started) return;
+      finishThread({ anchor: an }, ev.clientX, ev.clientY, null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   };
 
   /** Grab the dot where a thread meets the page: drag it to another sentence to move the link, or click it to unlink. */
@@ -521,8 +735,17 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     const t = setTimeout(() => { jumpTo(jumpReq); setUI({ jumpTo: null }); }, 380);
     return () => clearTimeout(t);
   }, [jumpReq]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Open a branch from the collection: scroll its passage onto the page, where its card then appears. */
+  const openFromCollection = (c: TreeNode) => {
+    const blockId = c.anchors[0]?.blockId;
+    const page = sheetRef.current?.querySelector(":scope > .sheet");
+    const el = blockId ? page?.querySelector(`[data-block="${CSS.escape(blockId)}"]`) : null;
+    if (el) el.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    focusBranch(c.id);
+  };
   const focusBranch = (id: string) => {
     setFocusId(id);
+    setPinned(id);
     reveal();
     if (compact) return;
     requestAnimationFrame(() => cardRefs.current.get(id)?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
@@ -534,24 +757,52 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
   const trackContents = useCallback(() => {
     cancelAnimationFrame(tocRaf.current);
     tocRaf.current = requestAnimationFrame(() => {
-      const box = scrollRef.current;
+      // The words move inside the page. Panning the canvas does not change which part you're reading.
+      const page = sheetRef.current?.querySelector(":scope > .sheet") as HTMLElement | null;
+      const box = page ?? scrollRef.current;
       if (!box) return;
       const r = box.getBoundingClientRect();
       const room = box.scrollHeight - box.clientHeight;
       setProgress(room > 0 ? Math.min(1, box.scrollTop / room) : 1);
-      // At the very end there is nothing left to scroll, so the last part in view is the one being read.
       const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
-      const line = atEnd ? r.bottom : r.top + 140;
+      const line = atEnd ? r.bottom - 8 : r.top + 48;
+      // The branch nearest this line stays full. Its own branches are drawn beside it. Scrolling to another passage lets the previous cluster fade.
+      const sheet = sheetRef.current;
+      if (sheet && page) {
+        let bestId: string | null = null;
+        let bestDist = Infinity;
+        for (const c of kidsRef.current) {
+          for (const a of c.anchors) {
+            const m = markFor(sheet, c.id, a.blockId);
+            if (!m) continue;
+            const mr = m.getBoundingClientRect();
+            if (mr.bottom < r.top + 2 || mr.top > r.bottom - 2) continue;
+            const dist = Math.abs(mr.top + mr.height / 2 - line);
+            if (dist < bestDist) { bestDist = dist; bestId = c.id; }
+          }
+        }
+        if (bestId) setPassageRoot((prev) => { if (prev && prev !== bestId) setPinned(null); return bestId; });
+      }
       if (!toc.length) return;
+      // The part nearest the top of the page, not one that has already scrolled far above it.
       let here: string | null = null;
+      let best = Infinity;
       for (const t of toc) {
         const el = document.getElementById(`block-${t.blockId}`);
-        if (el && el.getBoundingClientRect().top <= line) here = t.blockId;
+        if (!el) continue;
+        const dist = line - el.getBoundingClientRect().top;
+        if (dist >= -8 && dist < best) { best = dist; here = t.blockId; }
       }
       setTocHere(currentEntry(content.blocks, toc, here ?? toc[0].blockId));
     });
   }, [toc, content.blocks]);
   useEffect(() => { trackContents(); }, [trackContents]);
+  useEffect(() => {
+    const page = sheetRef.current?.querySelector(":scope > .sheet");
+    if (!page) return;
+    page.addEventListener("scroll", trackContents, { passive: true });
+    return () => page.removeEventListener("scroll", trackContents);
+  }, [trackContents, content.id, writing, originalOn]);
   /** Summaries of each part, keyed by the block the part starts on. */
   const summaries = useMemo(() => {
     const m: Record<string, TreeNode[]> = {};
@@ -569,6 +820,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
       kind: "note", summary: true, title: `Summary: ${part || content.title}`.slice(0, 120), parentId: node.id, body: "",
       anchors: [{ docId: node.id, blockId: b.id, start: 0, end: b.text.length, quote: b.text, page: b.page }],
     });
+    document.getElementById(`block-${b.id}`)?.scrollIntoView({ block: "start", behavior: "auto" });
     setUI({ popup: id });
   };
   const partIndex = toc.findIndex((t) => t.blockId === tocHere);
@@ -667,27 +919,6 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  /* ---------- stretching the margin ---------- */
-  const MARGIN_MIN = 220, MARGIN_MAX = 640;
-  const startMarginResize = (e: RPointerEvent) => {
-    e.preventDefault(); e.stopPropagation();
-    const x0 = e.clientX, w0 = marginRef.current?.offsetWidth || 300;
-    let w = w0;
-    // Dragging left widens the margin (the page gives up the space); dragging right narrows it.
-    const move = (ev: PointerEvent) => { w = clamp(w0 + (x0 - ev.clientX) / zRef.current, MARGIN_MIN, MARGIN_MAX); setDragMarginW(w); };
-    const up = () => {
-      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      setUI({ marginWidth: Math.round(w) }); setDragMarginW(null);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-  const onGripKey = (e: RKeyboardEvent) => {
-    const w = marginRef.current?.offsetWidth || 300;
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); setUI({ marginWidth: clamp(w + (e.key === "ArrowLeft" ? 20 : -20), MARGIN_MIN, MARGIN_MAX) }); }
-    if (e.key === "Home") { e.preventDefault(); setUI({ marginWidth: undefined }); }
-  };
-
   /* ---------- writing in place ---------- */
   const startWriting = (caret?: number) => {
     if (!writable) return;
@@ -746,6 +977,24 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     }, 0);
   };
 
+  const lineage = lineageOf(allNodes, node.id, pinned ?? passageRoot);
+  const cardsOn = (side: "left" | "right") => {
+    const ids = new Set<string>();
+    for (const c of children) if (sideOf(c, layout.leftOn) === side && layout.tops[c.id] != null) ids.add(c.id);
+    const root = lineage.rootId ? allNodes[lineage.rootId] : undefined;
+    if (root && sideOf(root, layout.leftOn) === side) {
+      for (const col of lineage.columns) for (const card of col.cards) if (layout.tops[card.id] != null) ids.add(card.id);
+    }
+    return [...ids].map((id) => allNodes[id]).filter((n): n is TreeNode => !!n)
+      .sort((a, b) => (layout.tops[a.id] - layout.tops[b.id]) || ((layout.outset[a.id] || 0) - (layout.outset[b.id] || 0)));
+  };
+  const drawBranch = (c: TreeNode) => (
+    <BranchCard key={c.id} {...branchProps(c)} side={lineage.rootId && c.parentId !== node.id ? sideOf(allNodes[lineage.rootId], layout.leftOn) : sideOf(c, layout.leftOn)}
+      top={layout.tops[c.id]} outset={layout.outset[c.id] || 0}
+      quiet={lineage.full.size > 0 && !lineage.full.has(c.id) && editingId !== c.id && focusId !== c.id && c.anchors.length > 0} nest={c.parentId !== node.id}
+      onPick={() => { setPinned(c.id); setFocusId(c.id); }}
+      setRef={(el) => { if (el) cardRefs.current.set(c.id, el); else cardRefs.current.delete(c.id); }} />
+  );
   const branchProps = (c: TreeNode) => ({
     node: c, track: trackOf(c, allNodes), editing: editingId === c.id, focused: focusId === c.id, hot: hotId === c.id, childCount: grandCounts[c.id] || 0,
     // Sources open as the next card; everything else opens over the workspace to read and type into.
@@ -793,6 +1042,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
             <ListTree size={15} aria-hidden />
           </button>
         )}
+        {!compact && <BranchCollection nodes={children} onOpen={openFromCollection} />}
         {!compact && (
           <button className={`card-tool${branchesOpen ? " on" : ""}`} aria-pressed={branchesOpen} data-testid="branches-toggle"
             aria-label={`${branchesOpen ? "Hide" : "Show"} branches${children.length ? ` (${children.length})` : ""}`} title={branchesOpen ? "Hide branches" : "Show branches"}
@@ -802,7 +1052,18 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
         )}
       </div>
       {tocOpen && toc.length > 0 && <ContentsPanel entries={toc} current={tocHere} summaries={summaries} locked={locked} onJump={jumpToPart} onSummarise={summarise} onOpenSummary={(id) => setUI({ popup: id })} onClose={() => setTocOpen(false)} />}
-      <div className="card-scroll" ref={scrollRef} onScroll={() => { setHlMenu(null); trackContents(); if (layout.colSide) scheduleLayout(); }}>
+      <div className="card-scroll" ref={scrollRef} onScroll={() => { setHlMenu(null); trackContents(); if (layout.colSide) scheduleLayout(); }}
+        onWheel={(e) => {
+          // A sideways swipe slides between cards once this page has no further room to scroll.
+          if (e.ctrlKey || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+          const el = e.currentTarget;
+          const max = el.scrollWidth - el.clientWidth;
+          const next = el.scrollLeft + e.deltaX;
+          if (next >= 0 && next <= max) return;
+          const stack = el.closest(".stack") as HTMLElement | null;
+          if (!stack) return;
+          stack.scrollLeft += e.deltaX;
+        }}>
         {doc && (
           <div className="chapter-bar" data-testid="chapter-bar">
             {toc.length > 0 && <button className="icon-btn" aria-label="Previous part" disabled={partIndex <= 0} onClick={() => jumpToPart(toc[partIndex - 1].blockId)}><ChevronLeft size={15} /></button>}
@@ -828,12 +1089,12 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
           </div>
         ) : (
           <div className="zoom-stage">
-          <div className="zoom-box" style={{ ...(zoom !== 1 ? { zoom } : {}), ...(pageW ? { "--sheet-w": `${pageW}px` } : {}), ...(frameW ? { width: frameW } : {}) } as CSSProperties}>
-          <div className={`canvas${dragMarginW != null ? " resizing" : ""}${branchesOpen && !compact ? " with-margin" : ""}${layout.colSide ? ` col-${layout.colSide}` : ""}`} ref={canvasRef}
-            style={{ ...(marginW ? { "--margin-user": `${marginW}px` } : {}), ...(layout.padL ? { "--pad-x": `${layout.padL}px` } : {}), ...(viewW && !compact ? { width: viewW } : {}) } as CSSProperties}
+          <div className="zoom-box" style={{ ...(zoom !== 1 ? { zoom } : {}), ...(pageW ? { "--sheet-w": `${pageW}px` } : {}), ...(pageH ? { "--page-h": `${pageH}px` } : {}), ...(frameW ? { width: frameW } : {}) } as CSSProperties}>
+          <div className={`canvas${!compact ? " open" : ""}${branchesOpen && !compact ? " with-margin" : ""}${layout.colSide ? ` col-${layout.colSide}` : ""}`} ref={canvasRef}
+            style={!compact && layout.planeW ? { width: layout.planeW, height: layout.planeH, "--page-left": `${layout.pageLeft}px`, "--page-top": `${layout.pageTop}px`, "--sheet-w": `${layout.sheetW}px` } as CSSProperties : undefined}
             onMouseDown={(e) => {
               const t = e.target as HTMLElement;
-              if (t.closest(".sheet") && !t.closest("mark")) setSel(null);
+              if (t.closest(".sheet") && !t.closest("mark") && !pointerInSelection(e.clientX, e.clientY)) setSel(null);
               if (!t.closest(".hl-menu")) setHlMenu(null);
               if (!t.closest(".link-menu")) setLinkMenu(null);
               if (!t.closest("[data-branch]")) setFocusId(null);
@@ -842,19 +1103,21 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
               aria-label="Branches on the left" onClick={onMarginClick("left")} onDragOver={onMarginDragOver} onDragLeave={() => setDropOn(false)} onDrop={onMarginDrop("left")}>
               {(drag?.from.anchor || dropOn) && <div className="margin-drop-hint">Drop to add a note</div>}
               {caretY != null && caretSide === "left" && <div className="margin-caret" style={{ top: caretY }}>Paste (⌘V) or drop a clipping here</div>}
-              {children.filter((c) => sideOf(c, layout.leftOn) === "left").map((c) => <BranchCard key={c.id} {...branchProps(c)} side="left" top={layout.tops[c.id] ?? -9999} setRef={(el) => { if (el) cardRefs.current.set(c.id, el); else cardRefs.current.delete(c.id); }} />)}
+              {cardsOn("left").map(drawBranch)}
             </aside>
 
             <div className={`sheet-wrap${writable ? " writable" : ""}${doc && (doc.type === "book" || toc.length > 2) ? " bookish" : ""}${livePage ? " page-moving" : ""}`} ref={sheetRef}
-              style={pageX ? { left: pageX } : undefined}
               onMouseUp={onSheetMouseUp}
+              onPointerDown={onSheetPointerDown}
               onMouseOver={onSheetOver} onMouseOut={onSheetOut} onClick={onSheetClick}
               onDragStart={(e) => { if (sel) { dragSelRef.current = sel.anchor; e.dataTransfer.setData("application/x-rd-sel", "1"); } }}>
               {!compact && (<>
-                <button className="page-grip" data-testid="page-grip" aria-label="Move the page sideways (double-click to centre it)" title="Drag to move the page · double-click to centre"
-                  onPointerDown={startPageDrag("move")} onDoubleClick={() => setUI({ sheetShift: 0 })}><GripHorizontal size={14} /></button>
+                <button className="page-grip" data-testid="page-grip" aria-label="Move the page (double-click to centre it)" title="Drag to move the page · double-click to centre"
+                  onPointerDown={startPageDrag("move")} onDoubleClick={() => setUI({ sheetShift: 0, sheetLift: 0 })}><GripHorizontal size={14} /></button>
                 <button className="page-edge" data-testid="page-edge" aria-label="Make the page wider or narrower (double-click to reset)" title="Drag to resize the page · double-click to reset"
                   onPointerDown={startPageDrag("size")} onDoubleClick={() => setUI({ sheetWidth: undefined, sheetShift: 0 })} />
+                <button className="page-foot" data-testid="page-foot" aria-label="Make the page taller or shorter (double-click to reset)" title="Drag to change the page height · double-click to reset"
+                  onPointerDown={startPageDrag("height")} onDoubleClick={() => setUI({ sheetHeight: undefined })} />
               </>)}
               {writing ? (
                 <article className="sheet writing">
@@ -867,7 +1130,12 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
               ) : (
                 <>
                   {originalOn && doc ? <OriginalPages doc={doc} marks={marks} hotId={hotId || focusId} header={header} />
-                    : <DocumentSheet content={content} marks={marks} hotId={hotId || focusId} flashBlockId={flash} showPages={!!doc && doc.pages > 1 && doc.format !== "epub"} header={header} />}
+                    : doc?.articleHtml ? (
+                      <article className="sheet wiki-sheet" aria-label={content.title}>
+                        {header}
+                        <WikiArticle html={doc.articleHtml} blocks={content.blocks} marks={marks} hotId={hotId || focusId} flashBlockId={flash} onLink={openWikiLink} />
+                      </article>
+                    ) : <DocumentSheet content={content} marks={marks} hotId={hotId || focusId} flashBlockId={flash} showPages={!!doc && doc.pages > 1 && doc.format !== "epub"} header={header} />}
                   {writable && <button className="write-tail" onClick={() => startWriting()}>Keep writing…</button>}
                 </>
               )}
@@ -875,21 +1143,20 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
 
             <aside className={`margin margin-right${dropOn ? " drop-on" : ""}${drag?.from.anchor ? " drop-target" : ""}`} ref={marginRef} tabIndex={-1} data-testid="margin" data-side="right" data-coach={index === 0 ? "margin" : undefined}
               aria-label="Branches" onClick={onMarginClick("right")} onDragOver={onMarginDragOver} onDragLeave={() => setDropOn(false)} onDrop={onMarginDrop("right")}>
-              <div className="margin-grip" role="separator" aria-orientation="vertical" aria-label="Stretch the margin" title="Drag to stretch the cards. Double-click to reset."
-                tabIndex={0} aria-valuenow={Math.round(marginW || marginRef.current?.offsetWidth || 300)} aria-valuemin={MARGIN_MIN} aria-valuemax={MARGIN_MAX}
-                onPointerDown={startMarginResize} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => { e.stopPropagation(); setUI({ marginWidth: undefined }); }} onKeyDown={onGripKey} />
-              {children.length === 0 && caretY == null && !drag && <p className="margin-empty">Select any text to branch from it: a note, a definition, another source. Or paste something here.</p>}
+              {children.length === 0 && caretY == null && !drag && <p className="margin-empty">Select any text to branch from it: a note, a definition, another source. Drag the selection above, below, or to either side, or paste something here.</p>}
               {(drag?.from.anchor || dropOn) && <div className="margin-drop-hint">Drop to add a note</div>}
               {caretY != null && caretSide === "right" && <div className="margin-caret" style={{ top: caretY }}>Paste (⌘V) or drop a clipping here</div>}
-              {children.filter((c) => sideOf(c, layout.leftOn) === "right").map((c) => <BranchCard key={c.id} {...branchProps(c)} side="right" top={layout.tops[c.id] ?? -9999} setRef={(el) => { if (el) cardRefs.current.set(c.id, el); else cardRefs.current.delete(c.id); }} />)}
+              {cardsOn("right").map(drawBranch)}
             </aside>
 
             <ThreadLayer threads={layout.threads} hotId={hotId || focusId} drag={drag} onGrab={locked ? undefined : grabLink} />
+            {drag?.from.anchor && drag.y2 < layout.pageTop - 4 && <div className="plane-drop-hint" style={{ left: drag.x2, top: drag.y2 }}>Drop to add a note above</div>}
+            {drag?.from.anchor && drag.y2 > layout.pageTop + (sheetRef.current?.offsetHeight || 0) + 4 && <div className="plane-drop-hint" style={{ left: drag.x2, top: drag.y2 }}>Drop to add a note below</div>}
             {linkMenu && (
               <div className="popover hl-menu link-menu" data-testid="link-menu" style={{ left: linkMenu.x, top: linkMenu.y }}>
                 <p className="muted small">Drag the dot onto another sentence to move this link.</p>
                 <button onClick={() => { focusBranch(linkMenu.nodeId); setLinkMenu(null); }}>Show the branch</button>
-                <button className="danger" onClick={() => { removeAnchor(linkMenu.nodeId, linkMenu.ai, layout.tops[linkMenu.nodeId]); setLinkMenu(null); toast("Unlinked. The branch stays in the margin."); }}>Unlink from this passage</button>
+                <button className="danger" onClick={() => { removeAnchor(linkMenu.nodeId, linkMenu.ai, layout.tops[linkMenu.nodeId]); setLinkMenu(null); toast("Unlinked. The branch stays beside the page."); }}>Unlink from this passage</button>
               </div>
             )}
 
@@ -897,7 +1164,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
               <>
                 <SelectionToolbar x={clamp(sel.tx, 200, canvasW() - 200)} y={Math.max(4, sel.ty - 50)} onAction={act} />
                 <button className="thread-handle sel-handle" data-testid="thread-handle" style={{ left: sel.hx + 4, top: sel.hy - 6 }}
-                  aria-label="Drag into the margin to write a linked note" title="Drag into the margin, onto a branch, or onto another sentence"
+                  aria-label="Drag around the page to write a linked note" title="Drag above, below, or to either side. The canvas follows the pointer."
                   onMouseDown={(e) => e.preventDefault()} onPointerDown={(e) => startThread({ anchor: sel.anchor }, sel.hx + 10, sel.hy, e)} />
               </>
             )}
@@ -923,6 +1190,25 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
       )}
 
       {branchAt && <AddDialog mode="branch" anchor={branchAt} onClose={() => setBranchAt(null)} onCreated={(id) => { setBranchAt(null); onOpen(id); }} treeId={tree.id} parentId={node.id} />}
+      {chooser && (
+        <ArticleChooser
+          query={chooser.query}
+          treeId={tree.id}
+          parentId={node.id}
+          anchor={chooser.anchor}
+          onClose={() => setChooser(null)}
+          onPicked={(id, openAsCard) => {
+            const x = chooser.x;
+            setChooser(null);
+            updateNode(id, { side: sideNear(x) });
+            setFocusId(id);
+            const n = useStore.getState().nodes[id];
+            if (n?.kind === "definition" && !n.body) setEditingId(id);
+            reveal();
+            if (openAsCard) onOpen(id);
+          }}
+        />
+      )}
     </section>
   );
 }

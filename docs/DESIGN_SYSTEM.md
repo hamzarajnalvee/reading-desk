@@ -55,7 +55,6 @@ Reading measure: about 68 characters (sheet max width 760px).
 | Add dialog | `components/tree/AddDialog.tsx` | new tree or branch; Write, Web address, File, Paste text |
 | Map node | `components/tree/TreeMap.tsx` | by kind; on current trail; seed |
 | Drawers | `components/tree/Drawers.tsx` | Understanding note, Ask Claude |
-| Topic chips | `components/tree/TopicChips.tsx` | chip, add-topic input |
 | Trails menu | `components/tree/TrailsMenu.tsx` | recent trails with Resume |
 | Command palette | `components/CommandPalette.tsx` | trees, branches, topics, actions |
 | Coach mark | `components/CoachMarks.tsx` | 4 steps; hidden while a dialog is open |

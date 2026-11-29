@@ -1,5 +1,6 @@
 // A failure while drawing shows what went wrong and a way back, never a blank page.
 import { expect, test } from "@playwright/test";
+import { dismissTips } from "./helpers";
 
 test("a card that fails to draw shows an error screen, and the rest of the app keeps working", async ({ page }) => {
   // Make the reading card fail as it lays out its margin.
@@ -7,6 +8,7 @@ test("a card that fails to draw shows an error screen, and the rest of the app k
     window.ResizeObserver = class { constructor() { throw new Error("Simulated layout failure"); } } as unknown as typeof ResizeObserver;
   });
   await page.goto("/tree/tr-telos");
+  await dismissTips(page);
   const screen = page.getByTestId("error-screen").first();
   await expect(screen).toBeVisible();
   await expect(screen).toContainText("aren't affected");

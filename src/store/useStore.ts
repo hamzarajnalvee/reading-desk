@@ -18,6 +18,8 @@ export interface UIState {
   focus: boolean;
   paletteOpen: boolean;
   coachStep: number;
+  /** When on, opening the desk starts the walkthrough at tip 1. */
+  tipsEachVisit?: boolean;
   /** Passage queued for Ask Claude. */
   pendingQuote: Anchor | null;
   pendingAsk: string | null;
@@ -31,9 +33,12 @@ export interface UIState {
   reader: null | { url: string; title?: string; treeId: string; parentId: string; anchor: Anchor | null; nodeId?: string };
   /** How large the page reads in Read view (1 = normal). Zoom out to see the whole page and both margins. */
   readZoom?: number;
-  /** The page's own width and sideways position in Read view, set by dragging its edge and its grip. Unset means the defaults. */
+  /** The page's own width, height and position in Read view, set by dragging its edge, its foot and its grip. Unset means the defaults. */
   sheetWidth?: number;
+  sheetHeight?: number;
   sheetShift?: number;
+  /** How far the page sits above or below the centre of the canvas. */
+  sheetLift?: number;
   /** PDFs shown as their original pages rather than as text, by doc id. */
   originalView?: Record<string, boolean>;
   /** A source branch whose article is open in place in its margin card. */
@@ -70,6 +75,7 @@ interface Actions {
 
   addBranch: (treeId: string, b: NewBranch) => string;
   updateNode: (id: string, patch: Partial<TreeNode>) => void;
+  updateDoc: (id: string, patch: Partial<Doc>) => void;
   /** Removes a branch and everything that grew from it. */
   removeNode: (id: string) => void;
   addAnchor: (id: string, anchor: Anchor) => void;
@@ -95,6 +101,11 @@ interface Actions {
 }
 
 const initialUI: UIState = { theme: "system", sidebarOpen: true, drawer: null, focus: false, paletteOpen: false, coachStep: 0, pendingQuote: null, pendingAsk: null, lastSavedAt: 0, reader: null, popup: null };
+
+/** A saved desk that asked for the tour each visit opens on tip 1. */
+export function replayTipsOnOpen(ui: UIState): UIState {
+  return ui.tipsEachVisit ? { ...ui, coachStep: 0 } : ui;
+}
 
 export const sampleData = (): Omit<Data, "ui"> => ({
   trees: sampleTrees,
@@ -185,6 +196,7 @@ export const useStore = create<Data & Actions>()(
         return id;
       },
       updateNode: (id, patch) => set((s) => (s.nodes[id] && !nodeLocked(s, id) ? { nodes: { ...s.nodes, [id]: { ...s.nodes[id], ...patch, updatedAt: Date.now() } } } : {})),
+      updateDoc: (id, patch) => set((s) => (s.docs[id] ? { docs: { ...s.docs, [id]: { ...s.docs[id], ...patch } } } : {})),
       removeNode: (id) => set((s) => {
         if (nodeLocked(s, id)) return {};
         const all = Object.values(s.nodes);
@@ -263,6 +275,11 @@ export const useStore = create<Data & Actions>()(
       name: "reading-desk-v2",
       version: 2,
       storage: createJSONStorage(() => idbStorage),
+      merge: (persisted, current) => {
+        const next = { ...current, ...(persisted as object) } as Data & Actions;
+        if (next.ui) next.ui = replayTipsOnOpen(next.ui);
+        return next;
+      },
       partialize: (s) => ({
         trees: s.trees, nodes: Object.fromEntries(Object.entries(s.nodes).map(([k, n]) => [k, { ...n, pending: undefined, error: undefined }])),
         docs: s.docs, topics: s.topics, highlights: s.highlights, chats: s.chats,

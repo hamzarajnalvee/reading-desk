@@ -30,14 +30,13 @@ Without an API key the app runs in **demo mode**: everything works, and Explain 
 
 | Word | Meaning |
 |---|---|
-| **Tree** | One rabbit hole. It has a seed, branches, topics, an understanding note and its trails. |
+| **Tree** | One rabbit hole. It has a seed, branches, an understanding note and its trails. |
 | **Seed** | What started it: a document, a page, or an idea you wrote. |
 | **Branch** | Anything that grew from a sentence: another source, a note, a definition, an explanation, a clipping. Each remembers the passage it came from. |
 | **Card** | How a branch opens. Earlier cards fold to the left as spines. |
 | **Trail** | The chain of cards you had open. Opening a tree starts at the seed; **Resume** reloads your last trail. |
 | **Map** | The whole tree, zoomed out. Click any node to open its trail. |
-| **Topic** | A name tag. Topics can sit under several bigger topics (Syllogistic method → Logic → Philosophy *and* Computer Science). |
-| **Understanding** | Your living summary of the tree. Add to it and change it whenever you like. |
+| **Understanding** | Your living summary of the tree. Add to it and change it whenever you like. A quoted passage arrives in quotation marks, with a link back to its page. |
 
 ## How to use it
 
@@ -57,7 +56,6 @@ Without an API key the app runs in **demo mode**: everything works, and Explain 
 |---|---|
 | Your trees | `/` |
 | A tree (cards or map) | `/tree/:treeId?path=a,b,c&view=map` |
-| Topics | `/topics` |
 | Component gallery | `/components` |
 | Command palette | `⌘K` anywhere |
 
@@ -69,8 +67,8 @@ src/
   app/                 Routes and the app shell
   components/          Sidebar, command palette, coach marks, shared UI
   components/reader/   The reading sheet, selection toolbar, threads
-  components/tree/     Card stack, reading card, branch card, map, dialogs, drawers, topics, trails
-  screens/             Home, Tree, Topics, Components
+  components/tree/     Card stack, reading card, branch card, map, dialogs, drawers, trails
+  screens/             Home, Tree, Components
   store/               Zustand store, persisted to IndexedDB
   data/                Types and the sample trees (Payments, Telos)
   lib/                 Anchors, content, layout, actions, API client, ingestion, clipboard, backup

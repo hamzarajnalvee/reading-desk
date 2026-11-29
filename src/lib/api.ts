@@ -53,6 +53,24 @@ export async function search(q: string, source: "wikipedia" | "papers"): Promise
   return j?.hits || [];
 }
 
+export type ArticleHit = {
+  title: string;
+  snippet: string;
+  url: string;
+  site: "Wikipedia" | "Wiktionary";
+  kind: "article" | "definition";
+};
+
+/** Wikipedia / Wiktionary candidates so the reader can pick the right article. */
+export async function searchArticles(query: string): Promise<ArticleHit[]> {
+  try {
+    const r = await fetch(`/api/articles?q=${encodeURIComponent(query)}`);
+    if (!r.ok) return [];
+    const j = (await r.json()) as { results?: ArticleHit[] };
+    return j.results || [];
+  } catch { return []; }
+}
+
 /** Dictionary definition (Wiktionary / Wikipedia). Null when nothing was found. */
 export async function defineTerm(term: string, source?: "wikipedia"): Promise<{ term: string; text: string; source: Source } | null> {
   try {
@@ -62,11 +80,11 @@ export async function defineTerm(term: string, source?: "wikipedia"): Promise<{ 
 }
 
 /** Open a web address as a Doc: web pages via Readability, PDFs/EPUBs/text via the normal file readers. */
-export async function fetchAsDoc(url: string, onProgress?: (m: string) => void): Promise<Doc> {
-  onProgress?.("Opening…");
+export async function fetchAsDoc(url: string, onProgress?: (m: string) => void, onGrow?: (doc: Doc) => void): Promise<Doc> {
+  onProgress?.("Downloading…");
   let r: Response;
-  try { r = await fetch(`/api/fetch?url=${encodeURIComponent(url)}`); }
-  catch { throw new IngestError("Couldn't reach the app's server. Is npm run dev running?"); }
+  try { r = await fetch(`/api/fetch?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(120000) }); }
+  catch (e) { throw new IngestError((e as Error).name === "TimeoutError" || (e as Error).name === "AbortError" ? "That took too long to download. Save it and add the file instead." : "Couldn't reach the app's server. Is npm run dev running?"); }
   const type = r.headers.get("content-type") || "";
   if (!r.ok) {
     const j = type.includes("json") ? await r.json().catch(() => null) : null;
@@ -74,12 +92,26 @@ export async function fetchAsDoc(url: string, onProgress?: (m: string) => void):
   }
   if (type.includes("application/json")) {
     const j = await r.json();
-    return docFromHtml(j.html, { title: j.title, url: j.url, site: j.site, byline: j.byline, warning: j.warning });
+    return docFromHtml(j.html, { title: j.title, url: j.url, site: j.site, byline: j.byline, warning: j.warning, articleHtml: j.articleHtml });
   }
   const name = decodeURIComponent(r.headers.get("X-File-Name") || "download");
   const finalUrl = decodeURIComponent(r.headers.get("X-Final-Url") || url);
-  const blob = await r.blob();
+  const site = new URL(finalUrl).hostname.replace(/^www\./, "");
+  const len = Number(r.headers.get("content-length") || 0);
+  const reader = r.body?.getReader();
+  if (!reader) throw new IngestError("The file came back empty.");
+  const chunks: Uint8Array[] = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.byteLength;
+    onProgress?.(len ? `Downloading… ${Math.min(100, Math.round((got / len) * 100))}%` : `Downloading… ${(got / (1024 * 1024)).toFixed(1)} MB`);
+  }
+  const blob = new Blob(chunks.map((c) => c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength) as ArrayBuffer), { type });
   const ext = /\.(pdf|epub|docx|txt|md)$/i.test(name) ? "" : type.includes("pdf") ? ".pdf" : type.includes("epub") ? ".epub" : ".txt";
-  const doc = await ingestFile(new File([blob], name + ext, { type: blob.type }), (m) => onProgress?.(m));
-  return { ...doc, url: finalUrl, site: new URL(finalUrl).hostname.replace(/^www\./, "") };
+  const stamp = (d: Doc): Doc => ({ ...d, url: finalUrl, site });
+  const doc = await ingestFile(new File([blob], name + ext, { type: blob.type }), (m) => onProgress?.(m), onGrow && ((next) => onGrow(stamp(next))));
+  return stamp(doc);
 }

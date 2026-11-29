@@ -32,6 +32,14 @@ describe("packMargin", () => {
     expect(packed.b).toEqual({ top: 400, height: 150 });
   });
 
+  it("pulls a loose card back onto the screen when the margin is already full", () => {
+    const packed = packMargin([
+      { id: "wiki", y: 0, height: 900, anchored: true },
+      { id: "note", y: 2000, height: 180, anchored: false },
+    ], pane);
+    expect(packed.note.top + 132).toBeLessThanOrEqual(pane);
+    expect(packed.note.top).toBeGreaterThanOrEqual(0);
+  });
   it("keeps a size the reader set by hand", () => {
     const packed = packMargin([{ id: "note", y: 40, height: 1400, anchored: true, fixed: true }], pane);
     expect(packed.note).toEqual({ top: 40, height: 1400 });

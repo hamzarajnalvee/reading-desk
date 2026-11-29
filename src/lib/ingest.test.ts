@@ -1,5 +1,27 @@
-import { describe, expect, it } from "vitest";
-import { ingestFile, ingestText, IngestError, linesToParas } from "./ingest";
+import { describe, expect, it, vi } from "vitest";
+import { ingestFile, ingestText, IngestError, linesToParas, ocrPagesAllowed, PDF_OPEN_AT, shouldOpenPdf } from "./ingest";
+
+const pdfState = vi.hoisted(() => ({ pages: 20, failFrom: 0 }));
+vi.mock("./pdf", () => ({
+  loadPdfjs: async () => ({
+    getDocument: () => ({
+      promise: Promise.resolve({
+        get numPages() { return pdfState.pages; },
+        getMetadata: async () => ({ info: { Title: "Long handbook title" } }),
+        getOutline: async () => [],
+        getPage: async (n: number) => {
+          if (pdfState.failFrom && n >= pdfState.failFrom) throw new Error("stuck");
+          return {
+            getTextContent: async () => ({ items: [{ str: `This is page ${n} of a long research paper about agents.`, hasEOL: true }] }),
+            cleanup() {},
+          };
+        },
+        destroy: async () => {},
+      }),
+    }),
+  }),
+}));
+vi.mock("./originals", () => ({ keepOriginal: async () => {} }));
 
 const file = (name: string, text: string) => new File([text], name, { type: "text/plain" });
 
@@ -10,6 +32,40 @@ describe("linesToParas", () => {
       "This is a long line that wraps across the page and keeps going onto the next line with a hyphenated word.",
       "New paragraph.",
     ]);
+  });
+});
+
+describe("long files open before they are finished", () => {
+  it("opens a PDF once the first stretch of pages is read", () => {
+    expect(shouldOpenPdf(PDF_OPEN_AT, 240)).toBe(true);
+    expect(shouldOpenPdf(PDF_OPEN_AT - 1, 240)).toBe(false);
+    expect(shouldOpenPdf(4, 4)).toBe(true);
+  });
+  it("does not recognise every picture page of a long scan", () => {
+    expect(ocrPagesAllowed(4)).toBe(4);
+    expect(ocrPagesAllowed(PDF_OPEN_AT)).toBe(8);
+    expect(ocrPagesAllowed(180)).toBe(0);
+  });
+  it("returns a long PDF after its first pages, then adds the rest", async () => {
+    pdfState.pages = 20;
+    pdfState.failFrom = 0;
+    let last: { blocks: { text: string }[] } | null = null;
+    const doc = await ingestFile(new File(["%PDF"], "handbook.pdf", { type: "application/pdf" }), undefined, (next) => { last = next; });
+    expect(doc.pages).toBe(20);
+    expect(doc.title).toBe("Long handbook title");
+    expect(doc.blocks.some((b) => b.text.includes("page 1"))).toBe(true);
+    expect(doc.blocks.some((b) => b.text.includes("page 12"))).toBe(true);
+    expect(doc.blocks.some((b) => b.text.includes("page 13"))).toBe(false);
+    expect(doc.warning).toMatch(/Still reading/);
+    await vi.waitFor(() => { expect(last?.blocks.some((b) => b.text.includes("page 20"))).toBe(true); });
+  });
+  it("opens what it has when pages stop finishing", async () => {
+    pdfState.pages = 40;
+    pdfState.failFrom = 3;
+    const doc = await ingestFile(new File(["%PDF"], "stuck.pdf", { type: "application/pdf" }));
+    expect(doc.blocks.some((b) => b.text.includes("page 1"))).toBe(true);
+    expect(doc.blocks.some((b) => b.text.includes("page 3"))).toBe(false);
+    expect(doc.warning).toMatch(/Original/);
   });
 });
 

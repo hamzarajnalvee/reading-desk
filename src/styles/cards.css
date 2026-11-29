@@ -45,15 +45,20 @@
 .spine-n { font-family: var(--font-mono); font-size: 11px; }
 .spine-title { writing-mode: vertical-rl; transform: rotate(180deg); font-family: var(--font-serif); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 70vh; }
 .card-close { position: absolute; top: 10px; right: 12px; z-index: 6; background: var(--surface-raised); border: 1px solid var(--hairline); }
-.card-scroll { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: auto; position: relative; display: flex; flex-direction: column; container-type: inline-size; container-name: card; }
+.card-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; position: relative; display: flex; flex-direction: column; container-type: inline-size; container-name: card; }
 .card-loading, .card-failed { max-width: 640px; margin: 48px auto; padding: 0 24px; display: grid; gap: 14px; }
 .card-failed .row { display: flex; gap: 8px; }
 
 /* Reading surface */
-/* The page shrinks to fit the window, down to 480px, then the canvas scrolls. A wider margin card grows past its column; it does not squeeze the page. */
-.canvas { position: relative; display: grid; grid-template-columns: minmax(min(480px, var(--sheet-w)), var(--sheet-w)); justify-content: safe center; column-gap: 44px; padding: 28px 28px 140px; padding-left: calc(28px + var(--pad-x, 0px)); min-width: min-content; }
-.sheet-wrap { min-width: 0; }
-.sheet { background: var(--paper); box-shadow: var(--shadow-sheet); border-radius: 4px; padding: 48px 56px 88px; font-family: var(--font-serif); font-size: var(--read-size); line-height: var(--read-leading); color: var(--ink); }
+/* An open plane. The page sits in it, and branches sit beside their passages at their own width.
+   The plane is as wide and as tall as its pieces, plus room to pan, so it is never fitted to the window. */
+.canvas { --canvas-room: 640px; position: relative; display: block; min-width: 100%; height: auto; min-height: calc(var(--workspace-h, 100%) + 2 * var(--canvas-room)); }
+.canvas.open .sheet-wrap { position: absolute; left: var(--page-left, 0px); top: var(--page-top, 0px); width: var(--sheet-w); }
+.canvas.open .margin { position: absolute; top: 0; bottom: 0; min-height: 0; }
+.canvas.open .margin-left { left: 0; width: max(0px, calc(var(--page-left, 0px) - 28px)); }
+.canvas.open .margin-right { left: calc(var(--page-left, 0px) + var(--sheet-w, 680px) + 28px); right: 0; }
+.sheet-wrap { min-width: 0; min-height: 280px; height: var(--page-h, calc(var(--workspace-h, 720px) - 140px)); display: flex; flex-direction: column; }
+.sheet { background: var(--paper); box-shadow: var(--shadow-sheet); border-radius: 4px; padding: 48px 56px 88px; font-family: var(--font-serif); font-size: var(--read-size); line-height: var(--read-leading); color: var(--ink); flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .card-head { margin-bottom: 26px; display: grid; gap: 10px; font-family: var(--font-ui); }
 .card-kicker { display: flex; align-items: center; gap: 6px; }
 .card-kicker .muted { text-transform: none; letter-spacing: 0; font-family: var(--font-ui); font-size: 12px; }
@@ -98,13 +103,17 @@
 .kdot.k-explanation, .bcard-explanation .kdot { background: var(--k-claude); }
 .kdot.k-clipping, .bcard-clipping .kdot { background: var(--k-clipping); }
 
-/* The margin of branch cards is shown from the card's Branches button, so by default the page sits alone in the centre. */
-/* With branches showing, the page stays in the centre with a margin on each side. */
-.canvas.with-margin { grid-template-columns: var(--margin-user, var(--margin-w)) minmax(min(480px, var(--sheet-w)), var(--sheet-w)) var(--margin-user, var(--margin-w)); }
+/* Branches are hidden until the card's Branches button shows them, one group on each side of the page. */
 .canvas:not(.with-margin) .margin { display: none; }
 
 /* Card tools: Contents and Branches, quiet icons in the card's top-right corner. */
 .card-tools { position: absolute; top: 10px; right: 12px; z-index: 6; display: flex; gap: 6px; }
+.collection-wrap { position: relative; }
+.collection { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: 280px; max-height: min(70vh, 420px); overflow: auto; padding: 6px; background: var(--surface-raised); border: 1px solid var(--hairline); border-radius: var(--r-lg); box-shadow: var(--shadow-pop); }
+.collection-label { margin: 8px 8px 2px; }
+.collection-item { display: grid; gap: 2px; width: 100%; text-align: left; padding: 6px 8px; border-radius: 8px; }
+.collection-item:hover { background: var(--field); }
+.collection-quote { color: var(--ink-2); font-size: 12px; line-height: 1.35; }
 .card-tools.beside-close { right: 54px; }
 .card-tool { display: inline-flex; align-items: center; gap: 5px; height: 32px; min-width: 32px; justify-content: center; padding: 0 9px; border-radius: var(--r-pill); background: var(--surface-raised); border: 1px solid var(--hairline); color: var(--ink-2); font-size: 12px; transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast); }
 .card-tool:hover { color: var(--ink); border-color: var(--border); }
@@ -126,8 +135,9 @@
 /* Margin */
 .margin { position: relative; outline: none; min-height: 100%; border-radius: var(--r-md); transition: background var(--t-fast); cursor: text; }
 .margin.drop-on, .margin.drop-target { background: color-mix(in srgb, var(--accent) 6%, transparent); box-shadow: inset 0 0 0 1.5px var(--accent-line); }
-.margin-empty { position: sticky; top: 24px; color: var(--ink-2); font-size: 13px; line-height: 1.5; padding: 14px 16px; border: 1px dashed var(--border); border-radius: var(--r-md); }
+.margin-empty { position: sticky; top: 24px; max-width: 280px; color: var(--ink-2); font-size: 13px; line-height: 1.5; padding: 14px 16px; border: 1px dashed var(--border); border-radius: var(--r-md); }
 .margin-drop-hint { position: sticky; top: 16px; z-index: 5; text-align: center; padding: 10px; border: 1.5px dashed var(--accent); border-radius: var(--r-md); color: var(--accent); background: var(--surface-raised); font-weight: 500; font-size: 13px; }
+.plane-drop-hint { position: absolute; z-index: 6; transform: translate(14px, 14px); pointer-events: none; padding: 6px 10px; border: 1.5px dashed var(--accent); border-radius: var(--r-md); color: var(--accent); background: var(--surface-raised); font-weight: 500; font-size: 13px; white-space: nowrap; }
 .margin-caret { position: absolute; left: 0; right: 0; border-top: 2px solid var(--accent); font-size: 11px; color: var(--accent); padding-top: 4px; pointer-events: none; animation: blink 1.4s infinite; }
 
 /* Threads */
@@ -142,7 +152,14 @@
 .sel-handle { animation: pop-in var(--t-med) var(--spring); }
 
 /* Branch cards */
-.bcard { position: absolute; left: 0; right: 0; z-index: 2; background: var(--surface-raised); border: 1px solid var(--hairline); border-radius: 12px; padding: 11px 13px 12px; font-size: 13px; line-height: 1.45; cursor: pointer; transition: top var(--t-med) var(--spring), box-shadow var(--t-fast), border-color var(--t-fast), transform var(--t-fast); }
+.bcard { position: absolute; left: 0; right: auto; width: var(--card-w, 280px); z-index: 2; background: var(--surface-raised); border: 1px solid var(--hairline); border-radius: 12px; padding: 11px 13px 12px; font-size: 13px; line-height: 1.45; cursor: pointer; transition: top var(--t-med) var(--spring), box-shadow var(--t-fast), border-color var(--t-fast), transform var(--t-fast), opacity var(--t-fast); }
+.bcard.quiet { width: 220px; opacity: 0.5; z-index: 1; padding-top: 8px; padding-bottom: 8px; }
+.bcard.quiet:hover, .bcard.quiet.hot, .bcard.quiet.focused { opacity: 0.92; }
+.bcard.quiet .bcard-scroll, .bcard.quiet .bcard-resize, .bcard.quiet .thread-handle { display: none; }
+.bcard.quiet .bcard-head { margin-bottom: 0; }
+.quiet-title { font-size: 14px; font-weight: 500; line-height: 1.3; margin-top: 2px; }
+.bcard.side-left { left: auto; right: 0; }
+.bcard.focused, .bcard.hot { z-index: 6; }
 /* A margin card stays within the screen. What doesn't fit scrolls inside the card, so the page doesn't. */
 .bcard.fit { display: flex; flex-direction: column; overflow: visible; }
 .bcard.fit > .bcard-head, .bcard.fit > .bcard-actions, .bcard.fit > .bcard-resize { flex: 0 0 auto; }
@@ -258,21 +275,23 @@
 .map-hint { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); background: var(--surface-raised); border: 1px solid var(--hairline); padding: 6px 8px 6px 14px; border-radius: var(--r-pill); pointer-events: none; display: flex; align-items: center; gap: 12px; z-index: 5; }
 .map-hint button { pointer-events: auto; border-radius: var(--r-pill); }
 
-/* Coach marks */
+/* Coach marks. The hole is a spotlight; it does not block the page, so the highlighted control can still be used. */
 .coach { position: fixed; z-index: 60; width: 320px; background: var(--surface-raised); border: 1px solid var(--hairline); border-radius: var(--r-lg); box-shadow: var(--shadow-pop); padding: 16px; display: grid; gap: 8px; }
+.coach-hole { position: fixed; z-index: 59; border-radius: 14px; pointer-events: none; box-shadow: 0 0 0 9999px color-mix(in srgb, var(--ink) 46%, transparent); outline: 2px solid var(--accent); }
 .coach h4 { font-size: 19px; }
 .coach p { color: var(--ink-2); line-height: 1.5; }
 .coach-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; }
+.coach-nav { display: flex; gap: 6px; }
+.coach-nav .icon-btn { background: var(--surface); border: 1px solid var(--hairline); color: var(--ink); }
+.coach-nav .coach-next { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+.coach-nav .icon-btn:disabled { opacity: 0.35; }
 
 /* Cards adapt to their own width */
-/* Two margins on wide cards; a little narrower before they give way to one. */
-@container card (max-width: 1320px) { .canvas.with-margin { grid-template-columns: var(--margin-user, 230px) minmax(min(480px, var(--sheet-w)), var(--sheet-w)) var(--margin-user, 230px); column-gap: 32px; } }
+/* The plane is open on every side, so a narrower card does not fold the branches into one column. */
 @container card (max-width: 980px) {
-  .canvas { column-gap: 32px; padding: 24px 20px 120px; padding-left: calc(20px + var(--pad-x, 0px)); }
   .sheet { padding: 40px 44px 72px; }
 }
 @container card (max-width: 760px) {
-  .canvas { column-gap: 20px; padding: 16px 14px 120px; padding-left: calc(14px + var(--pad-x, 0px)); }
   .sheet { padding: 30px 26px 60px; font-size: 17px; }
   .card-head h1 { font-size: 25px; }
 }
@@ -285,7 +304,9 @@
   .stack.compact .slot { position: relative; width: 100cqw; scroll-snap-align: start; }
   .stack.compact .card { box-shadow: none; }
   .stack.compact .spine { display: none; }
-  .canvas, .canvas.with-margin { grid-template-columns: minmax(0, 1fr); padding: 0 0 100px; }
+  .canvas, .canvas.with-margin, .canvas.open { --canvas-room: 0px; display: block; min-height: 0; height: 100%; width: auto; padding: 0 0 100px; }
+  .canvas.open .sheet-wrap, .sheet-wrap { position: relative; left: auto; top: auto; width: auto; height: 100%; min-height: 0; }
+  .canvas.open .margin { position: static; width: auto; left: auto; right: auto; }
   .card-tools { top: 8px; right: 8px; }
   .card-tools.beside-close { right: 48px; }
   .contents-panel { left: 8px; right: 8px; width: auto; top: 48px; }
@@ -297,7 +318,7 @@
 }
 
 /* A tip never sits on top of an open dialog. */
-body:has([aria-modal="true"]) .coach { display: none; }
+body:has([aria-modal="true"]) .coach, body:has([aria-modal="true"]) .coach-hole { display: none; }
 
 /* Tree options (⋯ in the header) */
 .tree-menu { position: relative; }
@@ -360,6 +381,17 @@ body:has([aria-modal="true"]) .coach { display: none; }
 .reader-where { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .reader-title { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reader-body { flex: 1; overflow-y: auto; padding: 20px 28px 32px; }
+.wiki-article { display: flow-root; color: var(--ink); }
+.wiki-article p { margin: 0 0 0.8em; }
+.wiki-article h2, .wiki-article h3, .wiki-article h4 { font-family: var(--font-serif); line-height: 1.25; margin: 1.15em 0 0.4em; }
+.wiki-article a { color: var(--link); text-underline-offset: 3px; }
+.wiki-article img { max-width: 100%; height: auto; }
+.wiki-article .infobox, .wiki-article .infobox_v2 { float: right; clear: right; width: min(300px, 46%); margin: 0 0 16px 18px; border: 1px solid var(--hairline); background: var(--surface-raised); font-size: 13px; line-height: 1.4; }
+.wiki-article .thumb { float: right; clear: right; width: min(240px, 42%); margin: 0 0 12px 16px; font-size: 13px; color: var(--ink-2); }
+.wiki-article .tleft, .wiki-article .floatleft { float: left; clear: left; margin: 0 16px 12px 0; }
+.wiki-article table { border-collapse: collapse; max-width: 100%; }
+.wiki-article th, .wiki-article td { border: 1px solid var(--hairline); padding: 4px 8px; vertical-align: top; }
+.wiki-article .hatnote { color: var(--ink-2); font-size: 14px; }
 .reader-text { font-size: 17px; line-height: 1.65; color: var(--ink); }
 .reader-text p { margin: 0 0 0.9em; }
 .reader-text h3 { font-size: 1.15em; font-weight: 600; margin: 1.2em 0 0.5em; }
@@ -444,23 +476,22 @@ a.cite, .md a.cite { color: var(--link); text-decoration: underline; text-decora
 @media (max-width: 760px) { .nb-inner { padding: 20px 16px 80px; } .map-filter { top: auto; bottom: 12px; } }
 
 /* ---------- Zoom (Read view) and the reader beside the page ---------- */
-.zoom-ctl { position: absolute; right: 16px; bottom: 16px; z-index: 30; display: flex; align-items: center; gap: 2px; background: var(--surface-raised); border: 1px solid var(--hairline); border-radius: var(--r-pill); padding: 3px; box-shadow: var(--shadow-pop); }
+.zoom-ctl { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 30; display: flex; align-items: center; gap: 2px; background: var(--surface-raised); border: 1px solid var(--hairline); border-radius: var(--r-pill); padding: 3px; box-shadow: var(--shadow-pop); }
 .zoom-pct { min-width: 48px; font: inherit; font-size: var(--text-xs); color: var(--ink-2); background: none; border: 0; cursor: pointer; padding: 4px 2px; border-radius: var(--r-sm); }
 .zoom-pct:hover { color: var(--ink); background: var(--sidebar-hover); }
 .tree-body.with-reader > .stack { margin-right: min(584px, calc(100% - 320px)); }
-.tree-body.with-reader > .zoom-ctl { right: min(600px, calc(100% - 304px)); }
+.tree-body.with-reader > .zoom-ctl { left: calc(50% - min(292px, calc(50% - 160px))); }
 @media (max-width: 760px) { .tree-body.with-reader > .stack { margin-right: 0; } }
 
-/* The page sits on a canvas. Zoom scales it from the middle, and the free space is shared
-   on every side — above, below, left and right — the way a diagram canvas does. */
-.zoom-stage { flex: 1 0 auto; display: flex; min-width: 100%; box-sizing: border-box; padding: 48px; }
+/* The canvas — the page and the extensions around it — zooms as one picture, from the middle. */
+.zoom-stage { flex: 1 0 auto; display: flex; min-width: 100%; min-height: 100%; box-sizing: border-box; padding: 8px 12px; }
 .zoom-box { container-type: inline-size; container-name: card; margin: auto; flex: none; display: flex; flex-direction: column; }
-@media (max-width: 760px) { .zoom-stage { padding: 0; } }
+@media (max-width: 760px) { .zoom-stage { padding: 0; flex: 1 1 auto; min-height: 0; height: 100%; } }
 .zoom-box > .canvas { flex: 1; }
 
 /* A source read in place: the margin card widens to a comfortable reading measure and scrolls within itself. */
-.bcard.reading:not(.sized):not(.inline) { width: min(520px, max(100%, calc((100cqw - var(--sheet-w)) / 2 - 56px))); z-index: 4; box-shadow: var(--shadow-pop); cursor: default; }
-.bcard.side-left.reading:not(.sized):not(.inline) { left: auto; right: 0; }
+.bcard.reading:not(.sized):not(.inline):not(.quiet) { width: min(520px, max(100%, calc((100cqw - var(--sheet-w)) / 2 - 56px))); z-index: 4; box-shadow: var(--shadow-pop); cursor: default; }
+.bcard.side-left.reading:not(.sized):not(.inline):not(.quiet) { left: auto; right: 0; }
 .bcard-article { margin-top: 10px; max-height: min(70vh, 720px); overflow: auto; padding-right: 6px; font-size: var(--text-md); line-height: 1.6; color: var(--ink); cursor: text; user-select: text; overscroll-behavior: contain; }
 /* The card already scrolls to fit the screen, so the paper scrolls with it instead of in a second box. */
 /* A paper scrolls inside its card. The card stays put; the page moves. */
@@ -479,9 +510,12 @@ a.cite, .md a.cite { color: var(--link); text-decoration: underline; text-decora
 .paper-quote { color: var(--ink-2); font-size: 12.5px; line-height: 1.35; }
 .bcard-article p { margin: 0 0 0.8em; }
 .bcard-article h4 { margin: 1em 0 0.4em; font-size: var(--text-lg); }
-/* A stretched source card reads its article in all the room you gave it. */
+/* A card you resized keeps that height. The paper scrolls inside it. */
 .bcard.sized.reading { display: flex; flex-direction: column; overflow: hidden; }
-.bcard.sized.reading .bcard-article { flex: 1; max-height: none; min-height: 0; }
+.bcard.sized.reading > .bcard-head,
+.bcard.sized.reading > .bcard-actions { flex: 0 0 auto; }
+.bcard.sized.reading > .bcard-scroll { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.bcard.sized.reading .bcard-article { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
 .excerpt-bar { position: absolute; z-index: 6; transform: translateX(-50%); background: var(--capsule); color: var(--capsule-ink); border-radius: var(--r-pill); padding: 3px; box-shadow: var(--shadow-pop); white-space: nowrap; }
 .excerpt-bar button { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: var(--text-sm); color: inherit; background: none; border: 0; padding: 5px 12px; border-radius: var(--r-pill); cursor: pointer; }
 .excerpt-bar button:hover { background: var(--capsule-active); }
@@ -496,10 +530,7 @@ a.cite, .md a.cite { color: var(--link); text-decoration: underline; text-decora
 .bcard.reading-col .bcard-resize { display: none; }
 @media (prefers-reduced-motion: reduce) { .bcard.reading-col { transition: none; } }
 /* With a reading column open the page never shrinks below a readable width; past that, scroll sideways (or zoom out). */
-.canvas.col-left, .canvas.col-right { grid-template-columns: minmax(min(480px, var(--sheet-w)), var(--sheet-w)); }
-.canvas.with-margin.col-left, .canvas.with-margin.col-right { grid-template-columns: var(--margin-user, 230px) minmax(min(480px, var(--sheet-w)), var(--sheet-w)) var(--margin-user, 230px); }
 .zoom-box:has(.canvas.col-left), .zoom-box:has(.canvas.col-right) { min-width: calc(480px + var(--read-col, 520px) + 24px + 56px); }
-.zoom-box:has(.canvas.with-margin.col-left), .zoom-box:has(.canvas.with-margin.col-right) { min-width: calc(480px + 2 * var(--margin-user, 230px) + 64px + var(--read-col, 520px) + 24px + 56px); }
 
 /* Moving and sizing margin cards: drag the top strip to move, the outer corner to resize. */
 .bcard-head.movable { cursor: grab; touch-action: none; }
@@ -513,14 +544,16 @@ a.cite, .md a.cite { color: var(--link); text-decoration: underline; text-decora
 .bcard:hover .bcard-resize, .bcard.focused .bcard-resize { opacity: 0.8; }
 .bcard-resize:hover { opacity: 1 !important; }
 
-/* The page itself: a grip on top slides it sideways, its right edge resizes it. Both stay hidden until you hover the page. */
+/* The page itself: a grip moves it, the right edge changes its width, the foot changes its height. Hidden until you hover the page. */
 .sheet-wrap { position: relative; }
 .sheet-wrap.page-moving, .sheet-wrap.page-moving * { user-select: none; }
 .page-grip { position: absolute; top: -22px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; justify-content: center; width: 44px; height: 18px; padding: 0; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: var(--surface-raised); color: var(--ink-3); cursor: grab; opacity: 0; transition: opacity var(--t-fast); touch-action: none; }
 .page-edge { position: absolute; top: 24px; bottom: 24px; right: -9px; z-index: 3; width: 10px; padding: 0; border: 0; border-radius: var(--r-pill); background: transparent; cursor: ew-resize; opacity: 0; transition: opacity var(--t-fast), background var(--t-fast); touch-action: none; }
 .page-edge::after { content: ""; position: absolute; top: 50%; left: 4px; width: 2px; height: 48px; transform: translateY(-50%); border-radius: 2px; background: var(--accent-line); }
-.sheet-wrap:hover > .page-grip, .sheet-wrap:hover > .page-edge, .page-grip:focus-visible, .page-edge:focus-visible, .page-moving > .page-grip, .page-moving > .page-edge { opacity: 1; }
-.page-edge:hover { background: var(--accent-soft); }
+.page-foot { position: absolute; left: 24px; right: 24px; bottom: -9px; z-index: 3; height: 10px; padding: 0; border: 0; border-radius: var(--r-pill); background: transparent; cursor: ns-resize; opacity: 0; transition: opacity var(--t-fast), background var(--t-fast); touch-action: none; }
+.page-foot::after { content: ""; position: absolute; left: 50%; bottom: 4px; width: 48px; height: 2px; transform: translateX(-50%); border-radius: 2px; background: var(--accent-line); }
+.sheet-wrap:hover > .page-grip, .sheet-wrap:hover > .page-edge, .sheet-wrap:hover > .page-foot, .page-grip:focus-visible, .page-edge:focus-visible, .page-foot:focus-visible, .page-moving > .page-grip, .page-moving > .page-edge, .page-moving > .page-foot { opacity: 1; }
+.page-edge:hover, .page-foot:hover { background: var(--accent-soft); }
 .page-moving > .page-grip { cursor: grabbing; }
 @media (prefers-reduced-motion: reduce) { .page-grip, .page-edge { transition: none; } }
 

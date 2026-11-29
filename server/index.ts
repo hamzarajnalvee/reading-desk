@@ -113,6 +113,60 @@ app.get("/api/define", async (req, res) => {
   } catch (e) { res.status(502).json({ error: (e as Error).message }); }
 });
 
+/**
+ * Search Wikipedia (and Wiktionary for a single word) so the reader can pick the right article.
+ * The Add dialog's paper search stays on /api/search.
+ */
+app.get("/api/articles", async (req, res) => {
+  const q = String(req.query.q || "").trim().slice(0, 120);
+  if (!q) { res.status(400).json({ error: "No query" }); return; }
+  if (OFFLINE) { res.json({ query: q, results: [] }); return; }
+  const headers = { "User-Agent": UA, Accept: "application/json" };
+  type Hit = { title: string; snippet: string; url: string; site: "Wikipedia" | "Wiktionary"; kind: "article" | "definition" };
+  const results: Hit[] = [];
+  try {
+    if (!/\s/.test(q)) {
+      const r = await fetch(`https://en.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(q.toLowerCase())}`, { headers, signal: AbortSignal.timeout(6000) });
+      if (r.ok) {
+        const j = (await r.json()) as Record<string, { partOfSpeech: string; definitions: { definition: string }[] }[]>;
+        const en = j.en?.[0];
+        const def = en?.definitions?.find((d) => d.definition)?.definition?.replace(/<[^>]+>/g, "").trim();
+        if (def) {
+          results.push({
+            title: q,
+            snippet: `${en!.partOfSpeech.toLowerCase()}: ${def.slice(0, 220)}`,
+            url: `https://en.wiktionary.org/wiki/${encodeURIComponent(q.toLowerCase())}`,
+            site: "Wiktionary",
+            kind: "definition",
+          });
+        }
+      }
+    }
+    const search = new URL("https://en.wikipedia.org/w/api.php");
+    search.searchParams.set("action", "query");
+    search.searchParams.set("list", "search");
+    search.searchParams.set("srsearch", q);
+    search.searchParams.set("srlimit", "8");
+    search.searchParams.set("format", "json");
+    search.searchParams.set("origin", "*");
+    const w = await fetch(search, { headers, signal: AbortSignal.timeout(8000) });
+    if (w.ok) {
+      const j = (await w.json()) as { query?: { search?: { title: string; snippet: string }[] } };
+      for (const hit of j.query?.search || []) {
+        const snippet = hit.snippet.replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&").trim();
+        results.push({
+          title: hit.title,
+          snippet: snippet || hit.title,
+          url: `https://en.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, "_"))}`,
+          site: "Wikipedia",
+          kind: "article",
+        });
+      }
+    }
+    res.json({ query: q, results });
+  } catch (e) { res.status(502).json({ error: (e as Error).message }); }
+});
+
 type Hit = { title: string; url: string; snippet?: string; meta?: string; free?: boolean };
 const strip = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#0?39;/g, "'").replace(/\s+/g, " ").trim();
 /** OpenAlex keeps abstracts as word → positions; put the words back in order. */
@@ -165,21 +219,53 @@ app.get("/api/fetch", async (req, res) => {
   if (!/^https?:$/.test(u.protocol) || /^(localhost|127\.|10\.|192\.168\.|169\.254\.)/.test(u.hostname)) { res.status(400).json({ error: "Only public web addresses can be opened." }); return; }
   if (OFFLINE) { res.status(503).json({ error: "Offline" }); return; }
   try {
-    const r = await fetch(u, { headers: { "User-Agent": UA, Accept: "text/html,application/pdf,application/epub+zip,*/*" }, redirect: "follow", signal: AbortSignal.timeout(15000) });
+    const r = await fetch(u, { headers: { "User-Agent": UA, Accept: "text/html,application/pdf,application/epub+zip,*/*" }, redirect: "follow", signal: AbortSignal.timeout(120000) });
     if (!r.ok) { res.status(502).json({ error: `The site answered ${r.status}. It may need a login, or block automated reading.` }); return; }
     const type = (r.headers.get("content-type") || "").toLowerCase();
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (buf.length > 40 * 1024 * 1024) { res.status(413).json({ error: "That file is over 40 MB." }); return; }
-    if (type.includes("text/html") || type.includes("application/xhtml")) {
+    const html = type.includes("text/html") || type.includes("application/xhtml");
+    const reader = r.body?.getReader();
+    if (!reader) { res.status(502).json({ error: "The site sent an empty response." }); return; }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const cap = 40 * 1024 * 1024;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > cap) {
+        await reader.cancel().catch(() => {});
+        if (res.headersSent) res.destroy();
+        else res.status(413).json({ error: "That file is over 40 MB." });
+        return;
+      }
+      if (html) chunks.push(value);
+      else {
+        if (!res.headersSent) {
+          const name = decodeURIComponent(new URL(r.url).pathname.split("/").pop() || "download");
+          res.setHeader("Content-Type", type || "application/octet-stream");
+          res.setHeader("X-File-Name", encodeURIComponent(name));
+          res.setHeader("X-Final-Url", encodeURIComponent(r.url));
+        }
+        res.write(Buffer.from(value));
+      }
+    }
+    if (html) {
+      const buf = Buffer.concat(chunks);
       res.json({ kind: "html", url: r.url, ...extractArticle(buf.toString("utf8"), r.url) });
       return;
     }
-    const name = decodeURIComponent(new URL(r.url).pathname.split("/").pop() || "download");
-    res.setHeader("Content-Type", type || "application/octet-stream");
-    res.setHeader("X-File-Name", encodeURIComponent(name));
-    res.setHeader("X-Final-Url", encodeURIComponent(r.url));
-    res.send(buf);
-  } catch (e) { res.status(502).json({ error: `Couldn't open that page: ${(e as Error).message}` }); }
+    if (!res.headersSent) {
+      const name = decodeURIComponent(new URL(r.url).pathname.split("/").pop() || "download");
+      res.setHeader("Content-Type", type || "application/octet-stream");
+      res.setHeader("X-File-Name", encodeURIComponent(name));
+      res.setHeader("X-Final-Url", encodeURIComponent(r.url));
+    }
+    res.end();
+  } catch (e) {
+    const timedOut = (e as Error).name === "TimeoutError" || (e as Error).name === "AbortError";
+    if (!res.headersSent) res.status(502).json({ error: timedOut ? "That took too long to download. Save it and add the file instead." : `Couldn't open that page: ${(e as Error).message}` });
+    else res.destroy();
+  }
 });
 
 const port = Number(process.env.PORT || 8787);

@@ -7,10 +7,8 @@ import { useStore, useTree } from "../store/useStore";
 import { CardStack } from "../components/tree/CardStack";
 import { TreeMap } from "../components/tree/TreeMap";
 import { AskDrawer, UnderstandingDrawer } from "../components/tree/Drawers";
-import { TopicChips } from "../components/tree/TopicChips";
 import { TrailsMenu, useTrailLabel } from "../components/tree/TrailsMenu";
 import { TreeMenu } from "../components/tree/TreeMenu";
-import { CoachMarks } from "../components/CoachMarks";
 import { BranchPopup } from "../components/tree/BranchPopup";
 import { ReaderPopup } from "../components/tree/ReaderPopup";
 import { NotebookView } from "../components/tree/NotebookView";
@@ -93,9 +91,8 @@ export function TreeScreen() {
   /** Open Add, remembering how far down the seed you are, so what you add appears beside what you're reading. */
   const [addAt, setAddAt] = useState<number | undefined>();
   const startAdding = () => {
-    const box = document.querySelector(`[data-testid="card"][data-node="${tree.seedId}"] .card-scroll`) as HTMLElement | null;
-    const z = useStore.getState().ui.readZoom ?? 1;
-    setAddAt(box ? Math.round(box.scrollTop / z + 120) : undefined);
+    const page = document.querySelector(`[data-testid="card"][data-node="${tree.seedId}"] .sheet`) as HTMLElement | null;
+    setAddAt(page ? Math.round(Math.min(page.scrollTop, page.clientHeight - 160) + 80) : undefined);
     setAdding(true);
   };
   const added = () => {
@@ -115,10 +112,10 @@ export function TreeScreen() {
         {ui.focus && <IconButton label="Exit focus" onClick={() => setUI({ focus: false })}><Minimize2 size={16} /></IconButton>}
         <div className="th-title">
           <input className="tree-title serif" value={tree.title} readOnly={tree.locked} onChange={(e) => updateTree(tree.id, { title: e.target.value })} aria-label="Tree title" />
-          <div className="th-meta"><span className="muted small">{plural(count, "branch", "branches")}</span>{tree.locked && <span className="chip static locked-chip"><Lock size={11} aria-hidden />Locked</span>}<TopicChips tree={tree} /></div>
+          <div className="th-meta"><span className="muted small">{plural(count, "branch", "branches")}</span>{tree.locked && <span className="chip static locked-chip"><Lock size={11} aria-hidden />Locked</span>}</div>
         </div>
         <div className="th-actions">
-          <Segmented label="View" value={view} onChange={(v) => go(path, v)} options={[{ value: "cards", label: "Read" }, { value: "map", label: "Map" }, { value: "notebook", label: "Notebook" }]} />
+          <div data-coach="view"><Segmented label="View" value={view} onChange={(v) => go(path, v)} options={[{ value: "cards", label: "Read" }, { value: "map", label: "Map" }, { value: "notebook", label: "Notebook" }]} /></div>
           {!tree.locked && <button className="btn btn-ghost btn-sm" data-testid="add-to-tree" onClick={startAdding} title="Add a paper, article, excerpt or definition to the seed"><Plus size={14} /><span>Add</span></button>}
           {!compact && <TrailsMenu tree={tree} onOpen={(ids) => go(ids)} />}
           <button className={`btn btn-ghost btn-sm${ui.drawer === "understanding" ? " on" : ""}`} data-coach="understanding" aria-label="Writing" onClick={() => setUI({ drawer: ui.drawer === "understanding" ? null : "understanding" })}><PenLine size={14} /><span>Writing</span></button>
@@ -158,7 +155,6 @@ export function TreeScreen() {
         )}
         {ui.drawer === "ask" && <AskDrawer tree={tree} path={path} onClose={() => setUI({ drawer: null })} onPin={tree.locked ? undefined : pin} />}
       </div>
-      {!compact && view === "cards" && <CoachMarks />}
       {adding && <AddDialog mode="branch" anchor={null} treeId={tree.id} parentId={tree.seedId} marginY={addAt} onClose={() => setAdding(false)} onCreated={added} />}
     </div>
   );

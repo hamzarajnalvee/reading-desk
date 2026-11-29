@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, ExternalLink, GitBranch, X } from "lucide-react"
 import type { Anchor, Block, Doc } from "../../data/types";
 import { useStore } from "../../store/useStore";
 import { fetchAsDoc } from "../../lib/api";
+import { WikiArticle } from "../reader/WikiArticle";
 
 interface ReaderPopupProps {
   url: string;
@@ -91,7 +92,9 @@ export function ReaderPopup({ url, title, treeId, parentId, anchor, locked, onCl
         ) : (
           <article className="reader-text serif">
             {doc.warning && <p className="card-warning">{doc.warning}</p>}
-            {doc.blocks.map((b) => {
+            {doc.articleHtml ? (
+              <WikiArticle html={doc.articleHtml} blocks={doc.blocks} onLink={(href) => setHistory((h) => [...h, href])} />
+            ) : doc.blocks.map((b) => {
               const Tag = b.kind === "h" ? "h3" : "p";
               return <Tag key={b.id}>{blockText(b, (href) => setHistory((h) => [...h, href]))}</Tag>;
             })}

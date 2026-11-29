@@ -1,9 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { card, dragThreadTo, emptyMarginPoint, expectPath, openTree, paste, selectPhrase, showBranches } from "./helpers";
+import { card, dismissTips, dragSelectionTo, dragThreadTo, emptyMarginPoint, expectPath, openTree, paste, selectPhrase, showBranches } from "./helpers";
 
 test.describe("Home", () => {
   test("lists trees and starts a new one from an idea", async ({ page }) => {
     await page.goto("/");
+    await dismissTips(page);
     await expect(page.getByTestId("tree-card")).toHaveCount(2);
     await page.getByRole("button", { name: "Start a new tree" }).click();
     const dialog = page.getByRole("dialog", { name: "Start a tree" });
@@ -13,6 +14,73 @@ test.describe("Home", () => {
     await expect(page).toHaveURL(/\/tree\//);
     await expect(page.getByRole("textbox", { name: "Tree title" })).toHaveValue("Syllogistic method");
     await expect(page.getByTestId("card")).toContainText("Socrates is a man.");
+  });
+
+  test("a first visit walks through how to start", async ({ page }) => {
+    await page.goto("/");
+    const tip = page.getByRole("dialog", { name: "Tip" });
+    await expect(tip).toContainText("A tree grows from one thing you read");
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await expect(tip).toContainText("Start a tree");
+    await expect(page.getByRole("link", { name: "Topics" })).toHaveCount(0);
+    await tip.getByRole("button", { name: "Skip" }).click();
+    await expect(tip).toHaveCount(0);
+  });
+
+  test("later tips open the page they describe and show an example", async ({ page }) => {
+    await page.goto("/");
+    const tip = page.getByRole("dialog", { name: "Tip" });
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await expect(page).toHaveURL(/\/tree\/tr-payments/);
+    await expect(tip).toContainText("This is the page");
+    await expect(tip).toContainText("How Stripe Moves Money");
+    await expect(page.getByTestId("card").first()).toBeVisible();
+    await tip.getByRole("button", { name: "Previous tip" }).click();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(tip).toContainText("Start a tree");
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await expect(page).toHaveURL(/\/tree\/tr-payments/);
+    await expect(tip).toContainText("This is the page");
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await expect(page.getByTestId("selection-toolbar")).toBeVisible();
+    await expect(tip).toContainText("replaced with a token");
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await expect(page.locator('[data-testid="margin"][data-side="right"]')).toBeVisible();
+    await expect(page.locator('[data-branch="n-token"]')).toBeVisible();
+    await expect(tip).toContainText("Tokens");
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await expect(page).toHaveURL(/view=map/);
+    await expect(page.getByTestId("tree-map")).toBeVisible();
+    await expect(tip).toContainText("map of “Payments”");
+    await tip.getByRole("button", { name: "Previous tip" }).click();
+    await expect(page).not.toHaveURL(/view=map/);
+    await expect(tip).toContainText("Tokens");
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await expect(page).toHaveURL(/view=map/);
+    await tip.getByRole("button", { name: "Next tip" }).click();
+    await expect(page.getByTestId("understanding")).toBeVisible();
+    await expect(tip).toContainText("Writing for “Payments”");
+    await tip.getByRole("button", { name: "Done" }).click();
+    await expect(tip).toHaveCount(0);
+    await expect(page).not.toHaveURL(/view=map/);
+    await expect(page.getByTestId("branches-toggle").first()).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("tips can be shown again from the first one, including on the next visit", async ({ page }) => {
+    await page.goto("/");
+    await dismissTips(page);
+    await page.getByRole("button", { name: "Guide" }).click();
+    const tip = page.getByRole("dialog", { name: "Tip" });
+    await expect(tip).toContainText("Tip 1 of");
+    await expect(tip).toContainText("A tree grows from one thing you read");
+    await page.getByRole("button", { name: "More" }).click();
+    const eachVisit = page.getByRole("button", { name: "Tips from the start, each visit" });
+    await eachVisit.click();
+    await expect(eachVisit).toHaveAttribute("aria-pressed", "true");
+    await dismissTips(page);
+    await page.reload();
+    await expect(page.getByRole("dialog", { name: "Tip" })).toContainText("A tree grows from one thing you read");
   });
 });
 
@@ -59,6 +127,36 @@ test.describe("Cards", () => {
     await expect(article).toContainText("PCI DSS");
     await branch.getByRole("button", { name: "Beside the page" }).click();
     await expect(rail).toHaveAttribute("data-mode", "follow");
+  });
+
+  test("a branch's own branches stay on this canvas, and the rest shrink to titles", async ({ page }) => {
+    await openTree(page);
+    await showBranches(page);
+    const c = card(page, "n-stripe");
+    const branch = (id: string) => c.locator(`[data-testid="branch-card"][data-branch="${id}"]`);
+    await branch("n-primer").locator(".bcard-head").click();
+    await expect(page.getByTestId("card")).toHaveCount(1);
+    await expect(branch("n-interchange")).toBeVisible();
+    await expect(branch("n-cap")).toBeVisible();
+    await expect(branch("n-pci")).toBeVisible();
+    await branch("n-pci").locator(".bcard-head").click();
+    await expect(page.getByTestId("card")).toHaveCount(1);
+    await expect(branch("n-scope")).toBeVisible();
+    await expect(branch("n-3ds")).toBeVisible();
+    await expect(branch("n-interchange")).toHaveAttribute("data-lineage", "quiet");
+  });
+
+  test("the collection lists each kind of branch, and jumping to one stays on this page", async ({ page }) => {
+    await openTree(page);
+    await showBranches(page);
+    const c = card(page, "n-stripe");
+    await c.locator(".card-tools").getByTestId("branch-collection").click();
+    const menu = page.getByRole("menu", { name: "Collection" });
+    await expect(menu.getByRole("group", { name: "Links" })).toContainText("How Card Payments Work");
+    await expect(menu.getByRole("group", { name: "Notes" })).toContainText("Tokens");
+    await menu.getByRole("menuitem", { name: /How Card Payments Work/ }).click();
+    await expect(page.getByTestId("card")).toHaveCount(1);
+    await expect(c.locator('[data-branch="n-primer"]')).toBeVisible();
   });
 
   test("clicking a source passage keeps the paper in its margin card", async ({ page }) => {
@@ -111,15 +209,84 @@ test.describe("Cards", () => {
     await expect(c.getByTestId("branch-card").filter({ hasText: "The specialist work Stripe absorbs." })).toHaveAttribute("data-kind", "note");
   });
 
-  test("Define falls back to writing your own when no dictionary entry is found", async ({ page }) => {
+  test("dragging the selection onto the open plane writes a linked note", async ({ page }) => {
+    await openTree(page);
+    await showBranches(page);
+    const c = card(page, "n-stripe");
+    await selectPhrase(c, "two-person company");
+    const p = await emptyMarginPoint(c);
+    await dragSelectionTo(page, c, p.x, p.y);
+    const editor = c.getByTestId("margin").getByRole("textbox", { name: "Note" });
+    await expect(editor).toBeFocused();
+    await editor.fill("Pulled from the selection itself.");
+    await editor.press("Control+Enter");
+    await expect(c.getByTestId("branch-card").filter({ hasText: "Pulled from the selection itself." })).toHaveAttribute("data-kind", "note");
+    await expect(c.locator("mark.k-note", { hasText: "two-person company" })).toBeVisible();
+  });
+
+  test("dragging a selection above the page leaves the note there", async ({ page }) => {
+    await openTree(page);
+    await showBranches(page);
+    const c = card(page, "n-stripe");
+    await selectPhrase(c, "When you pay");
+    const spot = await c.evaluate((card) => {
+      const scroller = card.querySelector(".card-scroll") as HTMLElement;
+      const sheet = card.querySelector(".sheet-wrap") as HTMLElement;
+      const margin = card.querySelector('[data-testid="margin"][data-side="right"]') as HTMLElement;
+      const frame = scroller.getBoundingClientRect();
+      const sr = sheet.getBoundingClientRect();
+      // Park the room above the page on screen, clear of the edge that pans the canvas.
+      scroller.scrollTop += sr.top - (frame.top + frame.height * 0.45);
+      const mr = margin.getBoundingClientRect();
+      scroller.scrollLeft += mr.left - (frame.left + frame.width * 0.62);
+      const sheetNow = sheet.getBoundingClientRect();
+      const marginNow = margin.getBoundingClientRect();
+      const x = Math.min(Math.max(marginNow.left + 70, frame.left + 120), frame.right - 80);
+      const y = Math.min(Math.max(sheetNow.top - 90, frame.top + 100), frame.bottom - 80);
+      const hit = document.elementFromPoint(x, y) as HTMLElement | null;
+      return { x, y, hit: hit ? `${hit.tagName}.${String(hit.className).slice(0, 60)}` : "none", above: y < sheetNow.top - 24 };
+    });
+    expect(spot.above, JSON.stringify(spot)).toBe(true);
+    await dragSelectionTo(page, c, spot.x, spot.y);
+    const note = c.getByTestId("branch-card").filter({ has: page.getByRole("textbox", { name: "Note" }) });
+    await expect(note).toBeVisible();
+    await expect.poll(async () => {
+      const noteBox = await note.boundingBox();
+      const sheetBox = await c.locator(".sheet-wrap").boundingBox();
+      return !!noteBox && !!sheetBox && noteBox.y < sheetBox.y - 24;
+    }).toBe(true);
+  });
+
+  test("dragging a selection into the top edge scrolls the canvas upward", async ({ page }) => {
+    await openTree(page);
+    await showBranches(page);
+    const c = card(page, "n-stripe");
+    await expect.poll(() => c.evaluate((card) => (card.querySelector(".card-scroll") as HTMLElement).scrollTop)).toBeGreaterThan(40);
+    await selectPhrase(c, "two-person company");
+    const start = await c.evaluate(() => {
+      const r = window.getSelection()!.getRangeAt(0).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    const before = await c.evaluate((card) => (card.querySelector(".card-scroll") as HTMLElement).scrollTop);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    const frame = (await c.locator(".card-scroll").boundingBox())!;
+    await page.mouse.move(frame.x + frame.width / 2, frame.y + 8, { steps: 12 });
+    await expect.poll(() => c.evaluate((card) => (card.querySelector(".card-scroll") as HTMLElement).scrollTop)).toBeLessThan(before - 30);
+    await page.mouse.up();
+  });
+
+  test("Define opens a chooser so you can pick an article or write your own", async ({ page }) => {
     await openTree(page);
     const c = card(page, "n-stripe");
     await selectPhrase(c, "developer");
     await page.keyboard.press("d");
-    const missing = c.getByTestId("branch-card").filter({ hasText: "No dictionary entry was found" });
-    await expect(missing).toBeVisible();
-    const def = c.locator(`[data-branch="${await missing.getAttribute("data-branch")}"]`);
-    await def.getByRole("button", { name: "Write your own" }).click();
+    const chooser = page.getByTestId("article-chooser");
+    await expect(chooser).toBeVisible();
+    await expect(chooser.getByRole("heading", { name: "Choose an article" })).toBeVisible();
+    await chooser.getByRole("button", { name: "Write your own" }).click();
+    const def = c.getByTestId("branch-card").filter({ hasText: "developer" }).first();
+    await expect(def).toBeVisible();
     await def.getByRole("textbox", { name: "Note" }).fill("Someone who writes software.");
     await def.getByRole("textbox", { name: "Note" }).press("Escape");
     await expect(def).toContainText("Someone who writes software.");
@@ -205,9 +372,10 @@ test.describe("Cards", () => {
   });
 });
 
-test.describe("Map, understanding, topics", () => {
+test.describe("Map and understanding", () => {
   test("the map shows every branch and opens a node's trail as cards", async ({ page }) => {
     await page.goto("/tree/tr-payments?view=map");
+    await dismissTips(page);
     // Margin notes stay off the map until something grows from them; the toggle shows them.
     const shown = await page.getByTestId("map-node").count();
     expect(shown).toBeLessThan(11);
@@ -229,25 +397,6 @@ test.describe("Map, understanding, topics", () => {
     await expect(page.getByRole("textbox", { name: "Your writing" })).toHaveValue(/what my work is for/);
   });
 
-  test("a topic can sit under two bigger topics", async ({ page }) => {
-    await page.goto("/topics");
-    const logicRows = page.getByTestId("topic-row").filter({ hasText: "Logic" });
-    await expect(logicRows).toHaveCount(2);
-    await expect(logicRows.first()).toContainText(/also under/);
-    await logicRows.first().click();
-    const detail = page.getByTestId("topic-detail");
-    await expect(detail).toContainText("Philosophy");
-    await expect(detail).toContainText("Computer Science");
-  });
-
-  test("adding a topic to a tree from its header", async ({ page }) => {
-    await openTree(page, "tr-telos");
-    await page.getByRole("button", { name: "Topic" }).click();
-    await page.getByRole("textbox", { name: "Add topic" }).fill("Ethics");
-    await page.keyboard.press("Enter");
-    await expect(page.locator(".topic-chips")).toContainText("Ethics");
-  });
-
   test("Ask Claude answers about the trail", async ({ page }) => {
     await openTree(page);
     await page.getByTitle("Ask Claude about this trail").click();
@@ -259,6 +408,7 @@ test.describe("Map, understanding, topics", () => {
 
   test("command palette jumps straight to a branch", async ({ page }) => {
     await page.goto("/");
+    await dismissTips(page);
     await expect(page.getByTestId("tree-card").first()).toBeVisible();
     await page.keyboard.press("Control+k");
     await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("PCI DSS");
@@ -349,6 +499,7 @@ test.describe("Reading around the source", () => {
     const wiki = c.locator('[data-testid="branch-card"]', { hasText: "A payment card is a card" });
     await expect(wiki).toContainText("Wikipedia");
     await expect(page.getByTestId("card")).toHaveCount(1);
+    await wiki.hover();
     await wiki.getByRole("link", { name: "Wikipedia" }).click();
     const reader = page.getByTestId("reader");
     await expect(reader).toContainText("in full");
