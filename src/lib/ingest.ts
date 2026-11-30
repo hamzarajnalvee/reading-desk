@@ -1,6 +1,7 @@
 // Turning uploaded files into Docs (blocks of text with page numbers).
 // PDF via pdf.js, Word via mammoth, EPUB via JSZip; HTML, Markdown and text are parsed directly.
 import type { Block, Doc, DocFormat, DocType } from "../data/types";
+import { mergeExtractWarning } from "./textQuality";
 import { norm, uid } from "./util";
 
 export class IngestError extends Error {}
@@ -30,12 +31,13 @@ export function ingestText(title: string, text: string): Doc {
   return makeDoc(title || norm(text.split("\n")[0]).slice(0, 90), "paste", "article", paginate(textParas(text)));
 }
 
-function makeDoc(title: string, format: DocFormat, guess: DocType, raw: Omit<Block, "id">[]): Doc {
+function makeDoc(title: string, format: DocFormat, guess: DocType, raw: Omit<Block, "id">[], existingWarning?: string): Doc {
   const id = uid("doc");
   const blocks = raw.filter((b) => b.text.trim()).map((b, i) => ({ ...b, id: `${id}-b${i + 1}` }));
   if (!blocks.length) throw new IngestError("No readable text was found in this file.");
   const pages = Math.max(...blocks.map((b) => b.page));
-  return { id, title: title.slice(0, 300), type: guessType(title, blocks, pages, format, guess), format, pages, blocks, addedAt: Date.now() };
+  const warning = mergeExtractWarning(blocks.map((b) => b.text).join("\n"), existingWarning);
+  return { id, title: title.slice(0, 300), type: guessType(title, blocks, pages, format, guess), format, pages, blocks, addedAt: Date.now(), warning };
 }
 
 function guessType(title: string, blocks: Omit<Block, "id">[], pages: number, format: DocFormat, fallback: DocType): DocType {
@@ -111,8 +113,8 @@ function mdParas(t: string): Omit<Block, "id" | "page">[] {
 /** A readable web page (from the server's Readability extraction) as a Doc. Links are kept. */
 export function docFromHtml(html: string, meta: { title: string; url: string; site?: string; byline?: string; warning?: string }): Doc {
   const d = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
-  const doc = makeDoc(meta.title, "web", "web", paginate(htmlParas(d)));
-  return { ...doc, type: "web", url: meta.url, site: meta.site, authors: meta.byline, warning: meta.warning };
+  const doc = makeDoc(meta.title, "web", "web", paginate(htmlParas(d)), meta.warning);
+  return { ...doc, type: "web", url: meta.url, site: meta.site, authors: meta.byline };
 }
 
 function linksIn(e: Element, text: string): Block["links"] {

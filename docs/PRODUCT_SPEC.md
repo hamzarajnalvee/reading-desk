@@ -44,21 +44,21 @@ Selecting text shows a frosted toolbar:
 |---|---|
 | Highlight (H) | Marks the passage |
 | Note (N) | A note branch in the margin, cursor ready |
-| Define (D) | A definition branch from Wikipedia/Wiktionary. If none is found, you write your own or ask Claude |
+| Define (D) | Opens a popup of Wikipedia/Wiktionary search results so you pick the right article; or write your own / ask Claude |
 | Branch… (B) | Opens a source from a file, pasted text or a web address, or starts a longer note; it opens as the next card |
 | Explain ✦ (E) | Claude explains the passage, at Educational, Technical or Both depth |
 | Ask ✦ (A) | Opens Ask Claude with the passage quoted |
 ✦ marks the only actions that call Claude.
 
 Other ways to branch:
-- **Pull a thread:** drag the dot at the end of a selection into the margin (note), onto a branch card (link it there too), or onto another sentence (one note linking both).
-- **Paste:** select a passage or click the margin, then ⌘V. Pasted text becomes a clipping with its source when the browser provides it; otherwise the card asks for one.
+- **Pull a thread:** drag the selection (or the dot at its end) onto the open plane beside the page (note), onto a branch card (link it there too), or onto another sentence (one note linking both). This is the open plane — not a separate Margins mode.
+- **Paste:** select a passage or click the side, then ⌘V. Pasted text becomes a clipping with its source when the browser provides it; otherwise the card asks for one.
 
 ## Saving
 Everything saves automatically on the device (IndexedDB). Trails are recorded as you open cards. Export and Import (JSON) make a full backup. Accounts and sync across laptop and phone come next (see roadmap).
 
 ## Accuracy
-PDFs, EPUBs and pasted text are shown exactly as extracted. Web pages are reduced to their readable text with Mozilla's Readability; every web card keeps a link to the original, and pages where text may be missing (very short extractions) are flagged.
+PDFs, EPUBs and pasted text are shown exactly as extracted. Web pages are reduced to their readable text with Mozilla's Readability; every web card keeps a link to the original. Pages where text may be missing (very short extractions) or looks garbled (letter salad from scans or complex layouts) are flagged so you can open the original or paste the text yourself.
 
 ## Claude
 Only on request: Explain, Ask, Draft understanding. Answers are grounded in the cards on the current trail and cite (p. N). Explanations are labelled as Claude's.

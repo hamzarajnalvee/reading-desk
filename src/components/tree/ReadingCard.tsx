@@ -8,16 +8,18 @@ import { ThreadLayer, type Thread } from "../reader/ThreadLayer";
 import { SELECTION_KEYS, SelectionToolbar, type SelectionAction } from "../reader/SelectionToolbar";
 import { BranchCard, KIND_LABEL } from "./BranchCard";
 import { AddDialog } from "./AddDialog";
+import { ArticleChooser } from "./ArticleChooser";
 import { markFor, reanchor, selectionAnchor, sentenceAnchorAt } from "../../lib/anchors";
 import { readTransfer } from "../../lib/clipboard";
 import { bodyBlocks, bodyOffset, contentOf } from "../../lib/content";
-import { branchDefinition, branchExplanation, branchFromUrl, loadUrl, noteTitle } from "../../lib/actions";
+import { branchExplanation, branchFromUrl, loadUrl, noteTitle } from "../../lib/actions";
 import { toast } from "../../lib/toast";
 import { clamp, plural } from "../../lib/util";
 import { isTyping } from "../../lib/hooks";
 
 type Sel = { anchor: Anchor; tx: number; ty: number; hx: number; hy: number };
 type Drag = { from: { anchor?: Anchor; nodeId?: string }; x1: number; y1: number; x2: number; y2: number };
+type Chooser = { query: string; anchor: Anchor };
 
 interface Props {
   tree: Tree;
@@ -78,6 +80,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
   const [flash, setFlash] = useState<string | null>(null);
   const [hlMenu, setHlMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [branchAt, setBranchAt] = useState<Anchor | null>(null);
+  const [chooser, setChooser] = useState<Chooser | null>(null);
   const [writing, setWriting] = useState(writable && !node.body);
   const [draft, setDraft] = useState(node.body || "");
   const writerRef = useRef<HTMLTextAreaElement>(null);
@@ -175,7 +178,11 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     switch (a) {
       case "highlight": addHighlight(node.id, an); break;
       case "note": newNote([an]); break;
-      case "define": { const id = branchDefinition(tree.id, node.id, an); setFocusId(id); if (compact) setSheetOpen(true); break; }
+      case "define": {
+        const query = an.quote.replace(/^[^\w]+|[^\w]+$/g, "").slice(0, 80) || an.quote;
+        setChooser({ query, anchor: an });
+        break;
+      }
       case "explain": { const id = branchExplanation(tree.id, node.id, an); setFocusId(id); if (compact) setSheetOpen(true); break; }
       case "ask": setUI({ drawer: "ask", pendingQuote: an, focus: false }); break;
       case "branch": setBranchAt(an); break;
@@ -183,15 +190,28 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     clearSel();
   };
 
+  /** True when the pointer is over the current text selection (so a drag can pull it onto the plane). */
+  const pointerInSelection = (clientX: number, clientY: number) => {
+    const s = window.getSelection();
+    if (!s || s.isCollapsed || s.rangeCount === 0) return false;
+    const rects = s.getRangeAt(0).getClientRects();
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (clientX >= r.left - 2 && clientX <= r.right + 2 && clientY >= r.top - 2 && clientY <= r.bottom + 2) return true;
+    }
+    return false;
+  };
+
   /* ---------- threads ---------- */
   const finishThread = (from: Drag["from"], cx: number, cy: number) => {
+    setDropOn(false);
     const el = document.elementFromPoint(cx, cy) as HTMLElement | null;
     if (!el || !canvasRef.current?.contains(el)) return;
     const card = el.closest("[data-branch]") as HTMLElement | null;
     if (from.anchor) {
       const an = from.anchor;
       if (card) { addAnchor(card.dataset.branch!, an); toast("Linked to that branch"); }
-      else if (el.closest(".margin")) newNote([an]);
+      else if (el.closest(".margin") || el.closest("[data-testid=margin]")) newNote([an]);
       else if (el.closest(".sheet")) {
         const t = sentenceAnchorAt(content, cx, cy, sheetRef.current!);
         if (t && !(t.blockId === an.blockId && t.start < an.end && t.end > an.start)) newNote([an, t]);
@@ -206,12 +226,52 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
     e.preventDefault(); e.stopPropagation();
     setDrag({ from, x1, y1, x2: x1, y2: y1 });
     const move = (ev: PointerEvent) => { const p = toCanvas(ev.clientX, ev.clientY); setDrag((d) => (d ? { ...d, x2: p.x, y2: p.y } : d)); };
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      setDrag(null); finishThread(from, ev.clientX, ev.clientY);
+    const end = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      setDrag(null);
+      setDropOn(false);
+      finishThread(from, ev.clientX, ev.clientY);
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
+
+  /** After selecting, drag the selection onto the open plane beside the page to start a linked note. */
+  const onSheetPointerDown = (e: RPointerEvent) => {
+    if (locked || writing || e.button !== 0 || !sel) return;
+    if ((e.target as HTMLElement).closest("button, a, input, textarea, .sel-toolbar, .thread-handle")) return;
+    if (!pointerInSelection(e.clientX, e.clientY)) return;
+    // Own the gesture: stop the browser starting an HTML5 text-drag that would skip pointerup.
+    e.preventDefault();
+    const an = sel.anchor;
+    const startX = e.clientX, startY = e.clientY;
+    let started = false;
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX, dy = ev.clientY - startY;
+      if (!started && dx * dx + dy * dy < 64) return;
+      if (!started) {
+        started = true;
+        const p = toCanvas(startX, startY);
+        setDrag({ from: { anchor: an }, x1: p.x, y1: p.y, x2: p.x, y2: p.y });
+      }
+      const p = toCanvas(ev.clientX, ev.clientY);
+      setDrag((d) => (d ? { ...d, x2: p.x, y2: p.y } : d));
+    };
+    const end = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      setDrag(null);
+      setDropOn(false);
+      if (!started) return;
+      finishThread({ anchor: an }, ev.clientX, ev.clientY);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
   };
 
   /* ---------- jumping and focusing ---------- */
@@ -433,12 +493,14 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
           <div className={`canvas${dragMarginW != null ? " resizing" : ""}`} ref={canvasRef} style={marginW ? ({ "--margin-w": `${marginW}px` } as CSSProperties) : undefined}
             onMouseDown={(e) => {
               const t = e.target as HTMLElement;
-              if (t.closest(".sheet") && !t.closest("mark")) setSel(null);
+              // Keep the selection if the press is on it — that starts a drag onto the open plane.
+              if (t.closest(".sheet") && !t.closest("mark") && !pointerInSelection(e.clientX, e.clientY)) setSel(null);
               if (!t.closest(".hl-menu")) setHlMenu(null);
               if (!t.closest("[data-branch]")) setFocusId(null);
             }}>
             <div className={`sheet-wrap${writable ? " writable" : ""}`} ref={sheetRef}
               onMouseUp={onSheetMouseUp}
+              onPointerDown={onSheetPointerDown}
               onMouseOver={onSheetOver} onMouseOut={onSheetOut} onClick={onSheetClick}
               onDragStart={(e) => { if (sel) { dragSelRef.current = sel.anchor; e.dataTransfer.setData("application/x-rd-sel", "1"); } }}>
               {writing ? (
@@ -462,7 +524,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
               <div className="margin-grip" role="separator" aria-orientation="vertical" aria-label="Stretch the margin" title="Drag to stretch the cards. Double-click to reset."
                 tabIndex={0} aria-valuenow={Math.round(marginW || marginRef.current?.offsetWidth || 300)} aria-valuemin={MARGIN_MIN} aria-valuemax={MARGIN_MAX}
                 onPointerDown={startMarginResize} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => { e.stopPropagation(); setUI({ marginWidth: undefined }); }} onKeyDown={onGripKey} />
-              {children.length === 0 && caretY == null && !drag && <p className="margin-empty">Select any text to branch from it: a note, a definition, another source. Or paste something here.</p>}
+              {children.length === 0 && caretY == null && !drag && <p className="margin-empty">Select any text to branch from it: a note, a definition, another source. Drag the selection onto the side, or paste something here.</p>}
               {(drag?.from.anchor || dropOn) && <div className="margin-drop-hint">Drop to add a note</div>}
               {caretY != null && <div className="margin-caret" style={{ top: caretY }}>Paste (⌘V) or drop a clipping here</div>}
               {children.map((c) => <BranchCard key={c.id} {...branchProps(c)} top={layout.tops[c.id] ?? -9999} setRef={(el) => { if (el) cardRefs.current.set(c.id, el); else cardRefs.current.delete(c.id); }} />)}
@@ -474,7 +536,7 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
               <>
                 <SelectionToolbar x={clamp(sel.tx, 200, canvasW() - 200)} y={Math.max(4, sel.ty - 50)} onAction={act} />
                 <button className="thread-handle sel-handle" data-testid="thread-handle" style={{ left: sel.hx + 4, top: sel.hy - 6 }}
-                  aria-label="Drag into the margin to write a linked note" title="Drag into the margin, onto a branch, or onto another sentence"
+                  aria-label="Drag onto the side to write a linked note" title="Drag the selection onto the side, onto a branch, or onto another sentence"
                   onMouseDown={(e) => e.preventDefault()} onPointerDown={(e) => startThread({ anchor: sel.anchor }, sel.hx + 10, sel.hy, e)} />
               </>
             )}
@@ -498,6 +560,23 @@ export function ReadingCard({ tree, node, index, active, compact, onActivate, on
       )}
 
       {branchAt && <AddDialog mode="branch" anchor={branchAt} onClose={() => setBranchAt(null)} onCreated={(id) => { setBranchAt(null); onOpen(id); }} treeId={tree.id} parentId={node.id} />}
+      {chooser && (
+        <ArticleChooser
+          query={chooser.query}
+          treeId={tree.id}
+          parentId={node.id}
+          anchor={chooser.anchor}
+          onClose={() => setChooser(null)}
+          onPicked={(id, openAsCard) => {
+            setChooser(null);
+            setFocusId(id);
+            const n = useStore.getState().nodes[id];
+            if (n?.kind === "definition" && !n.body) setEditingId(id);
+            if (compact) setSheetOpen(true);
+            if (openAsCard) onOpen(id);
+          }}
+        />
+      )}
     </section>
   );
 }

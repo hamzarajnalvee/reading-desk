@@ -18,6 +18,11 @@ describe("extractArticle", () => {
     const r = extractArticle(page("<main><p>Short page with almost nothing on it.</p></main>"), "https://example.com/x");
     expect(r.warning).toMatch(/Open the original/);
   });
+  it("warns when the extract looks like letter salad", () => {
+    const junk = Array.from({ length: 12 }, () => "<p>AHDHDIKKSBH XQZTRMNP BCDFGKLM QWRTYPZX VBNMKLJH ZXCVBNML</p>").join("");
+    const r = extractArticle(page(`<article><h1>Broken PDF dump</h1>${junk}</article>`), "https://example.com/junk");
+    expect(r.warning).toMatch(/garbled/);
+  });
   it("keeps links so they can be followed as branches", () => {
     const r = extractArticle(page(`<article>${para(6)}<p>Read the <a href="https://example.com/pci.pdf">PCI DSS summary</a> for details about scope and the twelve requirements that apply to merchants.</p></article>`), "https://example.com/a");
     expect(r.html).toContain('href="https://example.com/pci.pdf"');

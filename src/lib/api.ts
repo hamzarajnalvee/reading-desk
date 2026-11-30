@@ -42,6 +42,24 @@ export async function defineTerm(term: string): Promise<{ term: string; text: st
   } catch { return null; }
 }
 
+export type SearchHit = {
+  title: string;
+  snippet: string;
+  url: string;
+  site: "Wikipedia" | "Wiktionary";
+  kind: "article" | "definition";
+};
+
+/** Wikipedia / Wiktionary candidates so the reader can pick the right article. */
+export async function searchArticles(query: string): Promise<SearchHit[]> {
+  try {
+    const r = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
+    if (!r.ok) return [];
+    const j = (await r.json()) as { results?: SearchHit[] };
+    return j.results || [];
+  } catch { return []; }
+}
+
 /** Open a web address as a Doc: web pages via Readability, PDFs/EPUBs/text via the normal file readers. */
 export async function fetchAsDoc(url: string, onProgress?: (m: string) => void): Promise<Doc> {
   onProgress?.("Opening…");

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { card, dragThreadTo, emptyMarginPoint, expectPath, openTree, paste, selectPhrase } from "./helpers";
+import { card, dragSelectionTo, dragThreadTo, emptyMarginPoint, expectPath, openTree, paste, selectPhrase } from "./helpers";
 
 test.describe("Home", () => {
   test("lists trees and starts a new one from an idea", async ({ page }) => {
@@ -77,15 +77,31 @@ test.describe("Cards", () => {
     await expect(c.getByTestId("branch-card").filter({ hasText: "The specialist work Stripe absorbs." })).toHaveAttribute("data-kind", "note");
   });
 
-  test("Define falls back to writing your own when no dictionary entry is found", async ({ page }) => {
+  test("dragging the selection onto the open plane writes a linked note", async ({ page }) => {
+    await openTree(page);
+    const c = card(page, "n-stripe");
+    await selectPhrase(c, "two-person company");
+    const p = await emptyMarginPoint(c);
+    await dragSelectionTo(page, c, p.x, p.y);
+    const editor = c.getByTestId("margin").getByRole("textbox", { name: "Note" });
+    await expect(editor).toBeFocused();
+    await editor.fill("Pulled from the selection itself.");
+    await editor.press("Control+Enter");
+    await expect(c.getByTestId("branch-card").filter({ hasText: "Pulled from the selection itself." })).toHaveAttribute("data-kind", "note");
+    await expect(c.locator("mark.k-note", { hasText: "two-person company" })).toBeVisible();
+  });
+
+  test("Define opens a chooser so you can pick an article or write your own", async ({ page }) => {
     await openTree(page);
     const c = card(page, "n-stripe");
     await selectPhrase(c, "developer");
     await page.keyboard.press("d");
-    const missing = c.getByTestId("branch-card").filter({ hasText: "No dictionary entry was found" });
-    await expect(missing).toBeVisible();
-    const def = c.locator(`[data-branch="${await missing.getAttribute("data-branch")}"]`);
-    await def.getByRole("button", { name: "Write your own" }).click();
+    const chooser = page.getByTestId("article-chooser");
+    await expect(chooser).toBeVisible();
+    await expect(chooser.getByRole("heading", { name: "Choose an article" })).toBeVisible();
+    await chooser.getByRole("button", { name: "Write your own" }).click();
+    const def = c.getByTestId("branch-card").filter({ hasText: "developer" }).first();
+    await expect(def).toBeVisible();
     await def.getByRole("textbox", { name: "Note" }).fill("Someone who writes software.");
     await def.getByRole("textbox", { name: "Note" }).press("Escape");
     await expect(def).toContainText("Someone who writes software.");

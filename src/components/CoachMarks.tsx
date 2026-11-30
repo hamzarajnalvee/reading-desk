@@ -4,7 +4,7 @@ import { useStore } from "../store/useStore";
 
 const STEPS = [
   { target: "card", title: "Select any text to branch", body: "Add a note, look up a definition, or branch to another source. Claude only joins in when you choose Explain or Ask." },
-  { target: "margin", title: "Branches live in the margin", body: "Each one is tied to the passage it came from. Click a branch to open it as the next card. Drag the dot after a selection into the margin to write a linked note." },
+  { target: "margin", title: "Branches live beside the page", body: "Each one is tied to the passage it came from. Click a branch to open it as the next card. Drag a selection onto the side to write a linked note." },
   { target: "card", title: "Slide between cards", body: "Earlier cards fold to the left. Click one, or press [ and ], to go back. Switch to Map to see the whole tree." },
   { target: "understanding", title: "Keep an understanding note", body: "Write what you've understood as you go. It stays with the tree, and you can keep adding to it." },
 ];

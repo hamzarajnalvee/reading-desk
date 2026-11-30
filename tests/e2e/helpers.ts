@@ -57,6 +57,21 @@ export async function dragThreadTo(page: Page, cardEl: Locator, x: number, y: nu
   await page.mouse.up();
 }
 
+/** Drag the current text selection onto a point on the open plane (beside the page). */
+export async function dragSelectionTo(page: Page, cardEl: Locator, x: number, y: number) {
+  const start = await cardEl.evaluate(() => {
+    const s = window.getSelection();
+    if (!s || s.isCollapsed || s.rangeCount === 0) throw new Error("No selection");
+    const r = s.getRangeAt(0).getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move((start.x + x) / 2, (start.y + y) / 2, { steps: 6 });
+  await page.mouse.move(x, y, { steps: 6 });
+  await page.mouse.up();
+}
+
 export async function paste(page: Page, data: Record<string, string>) {
   await page.evaluate((d) => {
     const dt = new DataTransfer();
