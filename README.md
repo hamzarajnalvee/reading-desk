@@ -88,16 +88,3 @@ docs/                  Product spec, design system, libraries, AI build guide, r
 - [CLAUDE.md](CLAUDE.md) / [AGENTS.md](AGENTS.md): rules for AI coding assistants working in this repo
 
 The map uses [React Flow](https://reactflow.dev) (MIT); its attribution is kept on the map.
-
-## History
-
-Built over a few sessions in November 2026:
-
-| Date | What changed |
-|---|---|
-| 1 Nov | Scaffold: Vite + React + TypeScript, base styles, text anchoring, clipboard parsing, storage, unit tests, CI |
-| 4 Nov (morning) | v0.2: trees, sliding cards, map (React Flow + d3-hierarchy), page extraction with Readability, Claude-on-request prompts, topics, backups, command palette, docs |
-| 4 Nov (afternoon) | Accounts and sync with Supabase, sign-in screen, server auth |
-| 5 Nov (13:21) | Sync merge fixes and a second migration |
-| 5 Nov (14:00) | Lock and delete trees from the tree menu, store tests |
-| 5 Nov (16:30) | Write in place: edit your own ideas and notes directly in the card |
